@@ -4,6 +4,8 @@ NES 風のビデオ（PPU）およびオーディオ（APU）制約を備えた�
 
 ハードウェア制約準拠の 8-bit 映像・音声ライブラリ **[MOJO-8](https://github.com/remyroez/mojo-8)** を外部ライブラリとして組み込み、実際のファンタジーコンソール開発における実地試験も兼ねて開発しています。
 
+* **ブラウザ版ライブデモ（GitHub Pages）**: https://remyroez.github.io/fes/
+
 ## コンセプト・特徴
 
 * **NES 準拠のハードウェア制約（Powered by MOJO-8）**
@@ -54,12 +56,14 @@ ctest --preset debug
 Emscripten は既定の devShell とは別の `.#web` に入っています。初回は SDL3・MOJO-8・WAMR・Dear ImGui のソースを取得し、WebAssembly 向けにビルドします。
 
 ```bash
-# ビルド（fes.html / fes.js / fes.wasm が build/web/hosts/web/ にできる）
+# ビルド（index.html / fes.html / fes.js / fes.wasm が build/web/hosts/web/ にできる）
 nix develop .#web --command sh -c "cmake --preset web && cmake --build --preset web"
 
-# ローカルで配信し、http://localhost:8000/fes.html を開く（file:// では動きません）
+# ローカルで配信し、http://127.0.0.1:8000/ を開く（file:// では動きません）
 nix develop .#web --command python3 -m http.server -b 127.0.0.1 -d build/web/hosts/web 8000
 ```
+
+* `main` ブランチへのプッシュ（または手動実行）により、[`.github/workflows/deploy-pages.yml`](./.github/workflows/deploy-pages.yml) が GitHub Pages（`https://remyroez.github.io/fes/`）へ自動デプロイします。
 
 * `nes_suite` と Super FES Bros. を内蔵しています。画面下のボタンか `File > Built-in Demos` から起動できます。
 * 手元のカートリッジは、`File` メニューかドラッグ＆ドロップで読み込みます。セーブデータ・ステート・設定はブラウザの IndexedDB に保存されます。

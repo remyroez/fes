@@ -82,3 +82,15 @@ target_link_options(
 if(demos)
   target_link_options(fes_web_host PRIVATE "SHELL:--embed-file \"${demo_dir}@/demos\"")
 endif()
+
+# Provide index.html alongside fes.html so static hosts (such as GitHub Pages) serve the app at /.
+add_custom_command(
+  TARGET fes_web_host
+  POST_BUILD
+  COMMAND
+    "${CMAKE_COMMAND}" -E copy_if_different
+    "$<TARGET_FILE_DIR:fes_web_host>/fes.html"
+    "$<TARGET_FILE_DIR:fes_web_host>/index.html"
+  COMMENT "Generating index.html for static web hosting"
+  VERBATIM
+)
