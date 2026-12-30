@@ -10,6 +10,7 @@
 #include "input.hpp"
 #include "session.hpp"
 #include "settings.hpp"
+#include "shell_extension.hpp"
 #include "storage.hpp"
 #include "texture.hpp"
 
@@ -30,6 +31,8 @@ struct Platform {
     // Shows a file picker. The choice arrives later, through AppShell::open_cartridge().
     std::function<void()> show_open_dialog;
     SaveResizePrompt confirm_save_resize;
+    // May be nullptr. Must outlive the shell.
+    ShellExtension* extension = nullptr;
 };
 
 /*
@@ -82,6 +85,7 @@ private:
         std::string path; // load
         int slot = 0;     // save_state, load_state
         UnsavedData unsaved = UnsavedData::store;
+        bool extension_agreed = false; // quit: may_quit() needs no other answer.
     };
 
     // Creates the ImGui context before, and destroys it after, everything that uses it.
@@ -108,7 +112,7 @@ private:
     // Executes the queued commands, up to one that ends the program or needs a decision.
     void execute_commands();
     void execute(Command command);
-    [[nodiscard]] SessionResult perform(const Command& command);
+    [[nodiscard]] SessionResult perform(Command& command);
     void finish(const Command& command, SessionResult result);
     void run_frames(std::uint64_t elapsed_ns);
     // Returns false if the cartridge has crashed.
@@ -128,6 +132,10 @@ private:
     void notify(std::string message);
 
     void handle_key(const SDL_KeyboardEvent& key);
+    // Whether the user is typing or has to answer a question: then no shortcut works.
+    [[nodiscard]] bool shortcuts_are_blocked() const;
+    // Whether the game and its hotkeys must not see the keyboard.
+    [[nodiscard]] bool keyboard_is_taken() const;
 
     void draw_menu_bar();
     void draw_file_menu();

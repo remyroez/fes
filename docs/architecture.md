@@ -67,7 +67,7 @@ flowchart TD
    - `libfes` は標準 C11 ライブラリ、MOJO-8、WAMR のみに依存する（ファイル I/O やダイアログ表示はバイトバッファ渡しまたはホストコールバック経由）。
 2. **ホストは MOJO-8 や WAMR の内部を直接触らない**
    - 映像・音声出力、デバッグ情報取得、セーブステート操作はすべて `libfes` の公開 C11 ヘッダ（`include/fes/*.h`）を経由する。
-   - 例外はスタンドアローン版内蔵エディタの試聴用プレビューであり、これも `libfes` が提供するプレビュー補助 API または独立 `fes_console_t` インスタンス経由で MOJO-8 を鳴らす。
+   - 例外はスタンドアローン版内蔵エディタの試聴用プレビューであり、これも `libfes` のプレビュー API（`fes_sound_preview_t`）経由で MOJO-8 を鳴らす。
 3. **WASM ランタイムを `fes_vm` の裏へ完全隔離する**
    - WAMR 固有ヘッダ（`wasm_export.h` 等）は `core/src/vm_wamr.c` のみでインクルードし、上位コアやホストへ漏らさない。
    - 公開 API で実現できない処理（自動実行の抑止、グローバル・テーブル・線形メモリの保存と復元）は `core/wamr/fes_wamr_shim.c` に隔離する。WAMR の内部構造体に触れるのはこのファイルだけであり、WAMR 更新時はここを再確認する。
@@ -95,7 +95,8 @@ fes/
 │   │   ├── console.h             # 起動・カートリッジ読込・1フレーム実行・入力
 │   │   ├── state.h               # セーブステート・永続 SRAM API
 │   │   ├── debug.h               # PPU/APU/VM 読み取り専用インスペクタ API
-│   │   └── assets.h              # パレット LUT・内蔵アセットバイナリ検証補助
+│   │   ├── assets.h              # パレット LUT・内蔵アセットバイナリ検証補助
+│   │   └── preview.h             # コンソールなしのサウンドバンク試聴 (fes_sound_preview_t)
 │   └── src/
 │       ├── core.c                # フレームパイプライン・ライフサイクル
 │       ├── cart.c                # .wasm / .fes / .fes.png(feSC) / fes.meta / SHA-256
@@ -103,6 +104,7 @@ fes/
 │       ├── vm_bindings.c         # "fes" モジュール公開関数の実装本体
 │       ├── video.c               # MOJO-8 Video 接続・CHR 1KiB バンク管理・ラスタ・シャドー
 │       ├── audio.c               # MOJO-8 Audio 接続・SFX/BGM ドライバ・2A03 API・シャドー
+│       ├── preview.c             # audio.c のドライバを専用の MOJO-8 コンテキストで動かす試聴 API
 │       ├── save.c                # 永続 SRAM 管理・サイズポリシー検証
 │       ├── state.c               # セーブステート結合・CRC32・アトミック復元
 │       ├── hash.c                # SHA-256・CRC-32・リトルエンディアン入出力
@@ -126,13 +128,25 @@ fes/
 │   │   ├── config_file.{hpp,cpp} # 設定ファイルの保存 (差分時のみ・失敗時は間隔を空けて再試行)
 │   │   ├── texture.hpp           # RGBA ストリーミングテクスチャ
 │   │   ├── file_io.{hpp,cpp}     # ファイル読込・アトミック書込
-│   │   ├── asset_io.{hpp,cpp}    # (M4) アセット JSON <-> バイナリ <-> ソース配列変換
+│   │   ├── shell_extension.hpp   # ホスト固有のメニュー・ウィンドウを app_shell へ追加する拡張点
+│   │   ├── json.{hpp,cpp}        # 厳密な JSON 読み書き (依存なし)
+│   │   ├── asset_formats.{hpp,cpp} # アセット JSON <-> バイナリ変換 (UI 非依存)
 │   │   └── storage.hpp           # 永続ストレージ抽象 (FS / IndexedDB)
 │   ├── sdl3/                     # スタンドアローンデスクトップホスト
 │   │   ├── main.cpp              # ウィンドウ・メインループ・ネイティブダイアログ
 │   │   ├── cli.{hpp,cpp}         # コマンドライン引数
 │   │   ├── fs_storage.{hpp,cpp}
-│   │   └── editors/              # (M4) 5種内蔵エディタ (Palette/CHR/Map/SFX/BGM)
+│   │   ├── file_dialogs.{hpp,cpp} # ネイティブのファイル選択 (結果はメインスレッドへ渡す)
+│   │   └── editors/              # 5種内蔵エディタと .fes.png パッケージング
+│   │       ├── editor_suite.*    # ShellExtension の実装 (メニュー・未保存確認・D&D)
+│   │       ├── workspace.*       # 共有ワークスペース・Undo/Redo・未保存状態・ファイル
+│   │       ├── source_export.*   # アセットのソース配列変換 (fes_pack_lib を使用)
+│   │       ├── sound_preview.*   # fes_sound_preview_t と専用オーディオストリーム
+│   │       ├── tracker.*         # コマンド列 <-> グリッドの可逆変換 (UI 非依存)
+│   │       ├── edit_ops.*        # 描画ツールのデータ操作 (UI 非依存)
+│   │       ├── packager.*        # .fes.png 生成 (UI 非依存) / packager_ui.*
+│   │       ├── editor_ui.* / sound_ui.* / user_files.* # 共通部品
+│   │       └── {palette,chr,tilemap,sfx,bgm}_editor.*
 │   ├── web/                      # Emscripten ブラウザホスト
 │   │   ├── main.cpp
 │   │   ├── idb_storage.{hpp,cpp}
@@ -143,7 +157,7 @@ fes/
 │   └── c/
 │       └── fes.h                 # ゲーム開発用リファレンス C11 単一ヘッダ SDK
 ├── tools/
-│   └── fes-pack/                 # CLI ツール (.fes.png 生成・アセット配列変換・検証)
+│   └── fes-pack/                 # CLI ツール (.fes.png 生成・アセット配列変換・検証) と、SDL3 ホストのエディタも使う fes_pack_lib
 ├── tests/
 │   ├── mojo8_smoke.c             # M0 MOJO-8 疎通テスト
 │   ├── core/                     # C11 コア単体・結合・境界テスト (ctest)
@@ -232,6 +246,9 @@ typedef struct fes_config {
   * 各チャンネルの直近設定値（周波数、デューティ、音量、モード、現在の所有者 Direct/SFX/BGM、直近生成 PCM 波形リングバッファ）を `fes_debug` へ公開する。
   * MOJO-8 内部のエンベロープ残量・長さカウンタ残量等については、MOJO-8 へインスペクション getter API 追加を提案する（[docs/mojo8-integration.md](./mojo8-integration.md) 参照）。
 
+* **試聴 API（`preview.c`）**:
+  * SFX/BGM ドライバは `fes_console_t` ではなく `fes_audio_t`（サウンドドライバの状態と、出力先の `mojo8_context_t` への参照）だけに依存する。`fes_sound_preview_t` は同じドライバを専用の MOJO-8 コンテキストで動かすので、出力はコンソールとサンプル単位で一致する（`fes_test_preview` で検証）。
+
 ### 3.5 セーブステートのアトミック性（`state.c`）
 
 `fes_state_load(console, data, size)` は以下の 2 フェーズで実行し、失敗時にコンソール状態を一切汚さない：
@@ -251,7 +268,7 @@ typedef struct fes_config {
   * 音声キューは 50 ms を目標に再生速度を ±0.5 % 以内で補正し、8 フレーム分を超えたら追加を見送る。ポーズ・リセット・ステートロード・カートリッジ交換時はキューを破棄する。
 * **コマンドキュー**: メニューとホットキーは読込・リセット・ステート操作などを直接実行せず、キューへ積む。`AppShell::update()` が ImGui フレームの外、かつ `libfes` のコールバックの外でまとめて実行する。終了が決まったとき、または保存失敗の確認待ちになったときは、残りのコマンドを破棄する。
 * **例外**: `Session` とファイル入出力は、メモリ不足を含む例外を操作ごとの失敗へ変換する。`AppShell` もコマンド単位で捕捉し、エラー表示にとどめて実行を続ける。正常終了を経ずに破棄された場合は、デストラクタが SRAM の保存を最後に一度試みる。
-* **レイアウト**: `DockSpace` の中央に `Screen` ウィンドウを置き、デバッグウィンドウの既定位置を右（PPU / APU / VM）と下（ログ）に予約する。閉じている間は場所を取らない。配置は `imgui.ini` に、その他の設定（表示・音量・キー割当・ウィンドウ開閉）は `settings.ini` に保存する。どちらも `Storage` 経由でアトミックに置き換え（ImGui 自身のファイル書き込みは使わない）、失敗したら 30 秒空けて再試行し、終了時にもう一度試す。M4 のエディタも同じ `DockSpace` へ追加する。
+* **レイアウト**: `DockSpace` の中央に `Screen` ウィンドウを置き、デバッグウィンドウの既定位置を右（PPU / APU / VM）と下（ログ）に予約する。閉じている間は場所を取らない。配置は `imgui.ini` に、その他の設定（表示・音量・キー割当・ウィンドウ開閉）は `settings.ini` に保存する。どちらも `Storage` 経由でアトミックに置き換え（ImGui 自身のファイル書き込みは使わない）、失敗したら 30 秒空けて再試行し、終了時にもう一度試す。エディタは `Screen` と同じ中央にタブとして開く。
 * **画面**: `display_layout` が物理ピクセル単位で矩形を決める。既定は 256×240・1:1・整数倍。8:7 ピクセル比、上下 8 px クロップ、整数倍 OFF を選べる。拡大率が整数でない場合は `SDL_SCALEMODE_PIXELART`（SDL 3.4 以降）で描く。
   * ImGui の座標はポイント単位なので、描画前に `SDL_SetRenderScale()` へ `DisplayFramebufferScale` を渡す（Retina 等の高密度ディスプレイ対応）。
   * `SDL_EVENT_RENDER_DEVICE_RESET` / `SDL_EVENT_RENDER_TARGETS_RESET` では、画面・デバッガ・ImGui の全テクスチャを作り直す。更新に失敗したテクスチャは描かず、次の更新で作り直す。
@@ -270,6 +287,8 @@ typedef struct fes_config {
   * APU インスペクタ（5 チャンネル状態、Direct/SFX/BGM 所有表示、オシロスコープ波形表示）
   * VM / ステートインスペクタ（WASM メモリ使用ページ数、フレーム数、セーブステートサイズ、SRAM 使用量、デバッグログコンソール）
 
+* **拡張点（`ShellExtension`）**: `Platform::extension` に渡した実装が、メニュー・中央のタブ・キーボードの占有・ドロップされたファイル・終了確認・テクスチャ再作成を受け持つ。`hosts/common` はエディタを参照しないため、渡さないホスト（ブラウザ版）はエディタをコンパイルしない。
+
 ### 4.2 スタンドアローン版のファイル配置
 
 既定は `SDL_GetPrefPath("fes", "fes")`、`--data-dir <dir>` で変更できる。書き込みは一時ファイルを同期してからリネームする。
@@ -286,9 +305,22 @@ typedef struct fes_config {
 
 読み書きの前に実パス（シンボリックリンク解決後）を求め、データディレクトリの実パスの外へ出る場合は拒否する。データディレクトリ自体がリンクであることは許す。
 
-`fes-pack` の出力も、同じディレクトリの一時ファイルへ書き終えてからリネームする。入力（`--cover` を含む）と同じファイルへの出力は、別名やリンク経由でも拒否する。`embed --name` は、出力言語の予約語・処理系の予約識別子・標準ヘッダの定義名を拒否する。
+`fes-pack` の出力も、同じディレクトリの一時ファイルへ書き終えてからリネームする。入力（`--cover` を含む）と同じファイルへの出力は、別名やリンク経由でも拒否する（POSIX はデバイスと inode、Windows はボリュームシリアル番号とファイル ID で比較）。`embed --name` は、出力言語の予約語・処理系の予約識別子・標準ヘッダの定義名を拒否する。
 
-### 4.3 ターゲット別差分
+エディタの保存先はユーザーが選んだファイルなので、`fes-pack` と同じ出力処理を使う（一時ファイルからの置き換え。リンクと権限は維持する）。
+
+### 4.3 内蔵エディタ（`hosts/sdl3/editors`）
+
+* **データの流れ**: 各エディタは `AssetWorkspace` の `Document<T>` を `change()` で書き換える。`Document` は変更ごとに一意なリビジョン番号を持ち、未保存判定とグリッドのキャッシュに使う。マウスやウィジェットを離すまでの変更は 1 つの Undo にまとめる。
+* **保存済みの印**: `Document` は「最後に保存・読込したアセットファイル」と「ワークスペースファイル」の版を別々に記録する。アセットは最後に保存した版と異なれば未保存。ワークスペースはそれに加え、ファイルを持つ場合はその内容と異なるアセットがあれば未保存とする。
+* **失われる変更の確認**: 新規作成・読込・D&D・終了は `EditorSuite` の `Action` として順番に処理し、対象に未保存の変更があれば保存・破棄・中止を尋ねてから実行する。終了時のアセット破棄の承認は `app_shell` の終了要求が保持し、続く SRAM の保存失敗の確認でもう一度尋ねない。
+* **ショートカット**: 文字入力中とモーダル表示中は、`app_shell` の全体ショートカット（`Ctrl` / `Cmd` + `O` / `R` など）を無効にする。
+* **依存の向き**: `hosts/common` は `tools/fes-pack` に依存しない（Web ホストは `FES_BUILD_TOOLS=OFF` でもビルドする）。`fes_pack_lib` を使うのは `hosts/sdl3` だけ。
+* **トラッカー**: 正本は常にコマンド列。グリッドで完全に同じ音として表せる場合だけ変換し、表せない場合は理由を示してコマンド列の編集に切り替える。変換前後の PCM 一致を乱数テスト（`fes_test_tracker`）で確認する。
+* **音声**: 試聴は専用の `AudioOutput` を持ち、最初の再生時に開く。選択中の 1 音だけをバンクにするため、他の音の不備に影響されない。
+* **ファイル選択**: `FileDialogs` インターフェース越しに使い、テストでは偽の実装に差し替える。拡張子を補った結果が既存ファイルになる場合は、上書きせずエラーにする。
+
+### 4.4 ターゲット別差分
 
 | ターゲット | レンダリング / 音声 | ストレージ | 固有機能 |
 | :--- | :--- | :--- | :--- |
@@ -309,8 +341,8 @@ typedef struct fes_config {
   * `WAMR`: コミットハッシュ固定の `FetchContent`（オフライン／Nix 化を見据え `FES_WAMR_SOURCE_DIR` 上書きオプションも併設）。
   * `Dear ImGui`: `docking` ブランチの **v1.93.1-docking**（コミット `144727fad6ded3055d388dadc4072c9c25ee1891`）に固定した `FetchContent`。`FES_IMGUI_SOURCE_DIR` でローカルソースへ差し替えられる。`FES_BUILD_SDL3_HOST`（既定 ON）/ 将来の `FES_BUILD_WEB_HOST` が有効なときだけ取得する。レイアウト初期化に内部 API の `DockBuilder`（`imgui_internal.h`）を使うため、更新時は `app_shell.cpp` を再確認する。
   * `SDL3`: `find_package(SDL3 CONFIG REQUIRED)`。SDL3 がない環境でコアだけをビルドするには `-DFES_BUILD_SDL3_HOST=OFF` を指定する。
-  * JSON パーサ（ホスト層のみ）: C++20 ホスト側のアセット JSON 読込に軽量ヘッダオンリーライブラリ（例: `nlohmann/json`）または小規模専用パーサを採用（C11 コア内 `fes.meta` 抽出は外部依存なしの最小 JSON スキャナで実装し、`libfes` を極小に保つ）。
-* **ホストのテスト（`tests/hosts`）**: ウィンドウを開かずに `ctest` で実行する。純粋ロジック・ファイル保存・`Session` の単体テストに加え、`fes_test_app_shell` が SDL の dummy ドライバとソフトウェアレンダラで UI 全体を動かす。引数にカートリッジと出力先を渡すと各画面を BMP に保存する。
+  * JSON パーサ（ホスト層のみ）: 小規模な専用実装（`hosts/common/json`）。外部依存はない（C11 コア内 `fes.meta` 抽出は外部依存なしの最小 JSON スキャナで実装し、`libfes` を極小に保つ）。
+* **ホストのテスト（`tests/hosts`）**: ウィンドウを開かずに `ctest` で実行する。純粋ロジック・ファイル保存・`Session` の単体テストに加え、`fes_test_app_shell` が SDL の dummy ドライバとソフトウェアレンダラで UI 全体を動かす。引数にカートリッジと出力先を渡すと各画面を BMP に保存する。`fes_test_editors_ui` は同じ方法で 5 エディタとパッケージング画面を操作する（引数は BMP の出力先）。
 * **警告・サニタイザ規律**:
   * C11 コアは `-std=c11 -Wall -Wextra -Wpedantic -Wshadow -Wconversion` + `debug`/`sanitize` プリセットで `-Werror`。
   * C++20 ホストは `-std=c++20 -Wall -Wextra -Wpedantic`。

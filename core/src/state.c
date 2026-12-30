@@ -258,6 +258,7 @@ fes_status_t fes_state_load(fes_console_t* console, const void* data, size_t siz
     memcpy(console->pressed, core->pressed, sizeof(console->pressed));
     memcpy(console->released, core->released, sizeof(console->released));
     fes_video_apply_state(console, &core->video);
+    core->audio.mojo = console->mojo;
     console->audio = core->audio;
     console->faulted = false;
     console->error.text[0] = '\0';

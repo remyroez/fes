@@ -163,7 +163,7 @@ void fes_console_call_callback(
 
 /* ---- Creation ---- */
 
-static mojo8_config_t fes_mojo8_config(fes_console_t* console) {
+mojo8_config_t fes_mojo8_config(fes_console_t* console) {
     const mojo8_config_t config = {
         .video = {
             .width = FES_SCREEN_WIDTH,
@@ -181,8 +181,8 @@ static mojo8_config_t fes_mojo8_config(fes_console_t* console) {
             .nametable_count = FES_NAMETABLE_COUNT,
             .max_sprites = FES_SPRITE_COUNT,
             .max_sprites_per_scanline = 8U,
-            .on_scanline = fes_video_on_scanline,
-            .on_sprite0_hit = fes_video_on_sprite0_hit,
+            .on_scanline = console != NULL ? fes_video_on_scanline : NULL,
+            .on_sprite0_hit = console != NULL ? fes_video_on_sprite0_hit : NULL,
             .callback_user_data = console,
         },
         .audio = {
@@ -197,7 +197,7 @@ static mojo8_config_t fes_mojo8_config(fes_console_t* console) {
             .mixer = MOJO8_AUDIO_MIXER_NES_NONLINEAR,
             .frame_seq_mode = MOJO8_AUDIO_FRAME_SEQ_4_STEP,
             .enable_filter = true,
-            .on_dmc_finish = fes_audio_on_dmc_finish,
+            .on_dmc_finish = console != NULL ? fes_audio_on_dmc_finish : NULL,
             .callback_user_data = console,
         },
     };
@@ -218,7 +218,7 @@ static fes_status_t fes_power_on(fes_console_t* console) {
     memset(console->pcm, 0, sizeof(console->pcm));
     console->pcm_history_pos = 0U;
     console->pcm_history_count = 0U;
-    fes_audio_reset(console);
+    fes_audio_reset(&console->audio);
     const fes_status_t status = fes_status_from_mojo8(mojo8_reset(console->mojo));
     return status == FES_OK ? fes_video_reset(console) : status;
 }
@@ -239,6 +239,7 @@ fes_status_t fes_create(const fes_config_t* config, fes_console_t** out_console)
 
     const mojo8_config_t mojo_config = fes_mojo8_config(console);
     fes_status_t status = fes_status_from_mojo8(mojo8_create(&mojo_config, &console->mojo));
+    console->audio.mojo = console->mojo;
     if (status == FES_OK && (!fes_video_init(console) || !fes_save_init(&console->save))) {
         status = FES_ERR_OUT_OF_MEMORY;
     }
@@ -420,7 +421,7 @@ static fes_status_t fes_run_frame(fes_console_t* console) {
         fes_set_faulted(console);
         return status;
     }
-    fes_audio_tick(console);
+    fes_audio_tick(&console->audio);
     status = fes_status_from_mojo8(mojo8_step_frame(console->mojo));
 
     if (status == FES_OK) {

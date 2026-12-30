@@ -3,12 +3,14 @@ add_library(
   fes_host_common
   STATIC
     app_shell.cpp
+    asset_formats.cpp
     audio_output.cpp
     config_file.cpp
     debug_ui.cpp
     display_layout.cpp
     file_io.cpp
     input.cpp
+    json.cpp
     ppu_view.cpp
     session.cpp
     settings.cpp

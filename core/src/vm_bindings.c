@@ -219,7 +219,7 @@ static int64_t fes_load_sound(fes_console_t* console, const int32_t* args, fes_s
     }
     /* On top of `len`: up to two more passes of validation, and filling the bank's buffer. */
     fes_console_charge(console, 3U * (size_t)FES_SOUND_BANK_MAX_BYTES);
-    return fes_audio_load_bank(console, kind, data, (uint32_t)args[1]);
+    return fes_audio_load_bank(&console->audio, kind, data, (uint32_t)args[1]);
 }
 
 FES_BINDING(fes_bind_sfx_load_bank) {
@@ -227,11 +227,11 @@ FES_BINDING(fes_bind_sfx_load_bank) {
 }
 
 FES_BINDING(fes_bind_sfx_play) {
-    return fes_audio_play_sfx(console, args[0], args[1]);
+    return fes_audio_play_sfx(&console->audio, args[0], args[1]);
 }
 
 FES_BINDING(fes_bind_sfx_stop) {
-    return fes_audio_stop_sfx(console, args[0]);
+    return fes_audio_stop_sfx(&console->audio, args[0]);
 }
 
 FES_BINDING(fes_bind_bgm_load) {
@@ -239,51 +239,51 @@ FES_BINDING(fes_bind_bgm_load) {
 }
 
 FES_BINDING(fes_bind_bgm_play) {
-    return fes_audio_play_bgm(console, args[0], args[1] != 0);
+    return fes_audio_play_bgm(&console->audio, args[0], args[1] != 0);
 }
 
 FES_BINDING(fes_bind_bgm_stop) {
     FES_UNUSED(args);
-    fes_audio_stop_bgm(console);
+    fes_audio_stop_bgm(&console->audio);
     return FES_OK;
 }
 
 FES_BINDING(fes_bind_bgm_pause) {
-    fes_audio_pause_bgm(console, args[0] != 0);
+    fes_audio_pause_bgm(&console->audio, args[0] != 0);
     return FES_OK;
 }
 
 /* ---- 2A03 channels ---- */
 
 FES_BINDING(fes_bind_apu_pulse) {
-    return fes_audio_direct_pulse(console, args);
+    return fes_audio_direct_pulse(&console->audio, args);
 }
 
 FES_BINDING(fes_bind_apu_triangle) {
-    return fes_audio_direct_triangle(console, args);
+    return fes_audio_direct_triangle(&console->audio, args);
 }
 
 FES_BINDING(fes_bind_apu_noise) {
-    return fes_audio_direct_noise(console, args);
+    return fes_audio_direct_noise(&console->audio, args);
 }
 
 FES_BINDING(fes_bind_apu_dmc_write) {
     const uint8_t* data = fes_guest(console, args[1], args[2]);
     return data == NULL ? FES_ERR_FAULT
-                        : fes_audio_write_dmc(console, args[0], data, (uint32_t)args[2]);
+                        : fes_audio_write_dmc(&console->audio, args[0], data, (uint32_t)args[2]);
 }
 
 FES_BINDING(fes_bind_apu_dmc_play) {
-    return fes_audio_direct_dmc(console, args);
+    return fes_audio_direct_dmc(&console->audio, args);
 }
 
 FES_BINDING(fes_bind_apu_dmc_stop) {
     FES_UNUSED(args);
-    return fes_audio_stop_dmc(console);
+    return fes_audio_stop_dmc(&console->audio);
 }
 
 FES_BINDING(fes_bind_apu_dmc_level) {
-    return fes_audio_set_dmc_level(console, args[0]);
+    return fes_audio_set_dmc_level(&console->audio, args[0]);
 }
 
 FES_BINDING(fes_bind_apu_dmc_active) {
@@ -292,7 +292,7 @@ FES_BINDING(fes_bind_apu_dmc_active) {
 }
 
 FES_BINDING(fes_bind_apu_release) {
-    return fes_audio_release(console, args[0]);
+    return fes_audio_release(&console->audio, args[0]);
 }
 
 FES_BINDING(fes_bind_apu_note_to_period) {

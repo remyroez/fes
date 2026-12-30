@@ -1,7 +1,10 @@
-// The standalone FES player: a window, a sound device, and native dialogs around hosts/common.
+// The standalone FES player: a window, a sound device, native dialogs, and asset editors around
+// hosts/common.
 
 #include "app_shell.hpp"
 #include "cli.hpp"
+#include "editors/editor_suite.hpp"
+#include "file_dialogs.hpp"
 #include "file_io.hpp"
 #include "fs_storage.hpp"
 
@@ -13,7 +16,6 @@
 #include <exception>
 #include <filesystem>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -24,8 +26,11 @@ namespace {
 
 using fes::host::AppShell;
 using fes::host::CliOptions;
+using fes::host::EditorSuite;
+using fes::host::FileDialogs;
 using fes::host::FsStorage;
 using fes::host::SaveResizeRequest;
+using fes::host::SdlFileDialogs;
 
 struct SdlDeleter {
     void operator()(SDL_Window* window) const { SDL_DestroyWindow(window); }
@@ -53,45 +58,15 @@ struct SdlLibrary {
 
 /* ---- Dialogs ---- */
 
-// Takes the file dialog's answer, which may arrive on another thread, and even after the shell is
-// gone: each open dialog shares the ownership.
-class FileInbox {
-public:
-    void put(std::string path) {
-        const std::scoped_lock lock(mutex_);
-        path_ = std::move(path);
-    }
-    std::optional<std::string> take() {
-        const std::scoped_lock lock(mutex_);
-        return std::exchange(path_, std::nullopt);
-    }
-
-private:
-    std::mutex mutex_;
-    std::optional<std::string> path_;
-};
-
-void SDLCALL on_file_chosen(void* user_data, const char* const* files, int /*filter*/) {
-    const std::unique_ptr<std::shared_ptr<FileInbox>> inbox(
-        static_cast<std::shared_ptr<FileInbox>*>(user_data)
-    );
-    if (files == nullptr) {
-        SDL_Log("Cannot show the file dialog: %s", SDL_GetError());
-    } else if (*files != nullptr) {
-        (*inbox)->put(*files);
-    }
-}
-
-void show_open_dialog(SDL_Window* window, const std::shared_ptr<FileInbox>& inbox) {
-    // "png" as well, because some systems only compare what follows the last period.
-    static constexpr std::array<SDL_DialogFileFilter, 2> kFilters = {{
-        {"FES cartridges (.wasm, .fes, .fes.png)", "wasm;fes;fes.png;png"},
-        {"All files", "*"},
-    }};
-    SDL_ShowOpenFileDialog(
-        on_file_chosen, new std::shared_ptr<FileInbox>(inbox), window, kFilters.data(),
-        static_cast<int>(kFilters.size()), nullptr, false
-    );
+void show_open_dialog(FileDialogs& dialogs, AppShell& shell) {
+    dialogs.show({
+        .save = false,
+        // "png" as well, because some systems only compare what follows the last period.
+        .filters =
+            {{"FES cartridges (.wasm, .fes, .fes.png)", "wasm;fes;fes.png;png"}, {"All files", "*"}},
+        .default_path = {},
+        .done = [&shell](std::string path) { shell.open_cartridge(std::move(path)); },
+    });
 }
 
 /*
@@ -163,15 +138,17 @@ void run(const CliOptions& options) {
     }
     const bool vsync = SDL_SetRenderVSync(renderer.get(), 1);
 
-    const auto inbox = std::make_shared<FileInbox>();
+    SdlFileDialogs dialogs(window.get());
+    EditorSuite editors(renderer.get(), dialogs);
     AppShell shell(
         window.get(), renderer.get(), storage,
         {
-            .show_open_dialog = [&] { show_open_dialog(window.get(), inbox); },
+            .show_open_dialog = [&] { show_open_dialog(dialogs, shell); },
             .confirm_save_resize =
                 [&](const SaveResizeRequest& request) {
                     return confirm_save_resize(window.get(), request);
                 },
+            .extension = &editors,
         },
         options.dev_mode
     );
@@ -186,9 +163,7 @@ void run(const CliOptions& options) {
         while (SDL_PollEvent(&event)) {
             shell.handle_event(event);
         }
-        if (std::optional<std::string> path = inbox->take()) {
-            shell.open_cartridge(*std::move(path));
-        }
+        dialogs.poll();
         const std::uint64_t now = SDL_GetTicksNS();
         shell.update(now - last);
         last = now;

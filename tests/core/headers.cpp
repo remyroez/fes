@@ -3,6 +3,7 @@
 #include <fes/console.h>
 #include <fes/debug.h>
 #include <fes/fes.h>
+#include <fes/preview.h>
 #include <fes/state.h>
 #include <fes/types.h>
 

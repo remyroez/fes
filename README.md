@@ -38,8 +38,12 @@ cmake --preset debug
 cmake --build --preset debug
 ctest --preset debug
 
-# スタンドアローンホストでテストカートリッジを起動
+# スタンドアローンホストでテストカートリッジ／サンプルゲームを起動
 ./build/debug/hosts/sdl3/fes ./build/debug/tests/nes_suite.fes
+./build/debug/hosts/sdl3/fes ./build/debug/examples/carts/super_fes_bros/super_fes_bros.fes.png
+
+# 引数なしで起動し、メニューの Editors / Tools からアセットエディタと .fes.png 作成を使う
+./build/debug/hosts/sdl3/fes
 
 # .fes.png カートリッジパッケージング CLI
 ./build/debug/tools/fes-pack/fes-pack --help

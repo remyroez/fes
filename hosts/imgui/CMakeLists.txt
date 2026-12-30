@@ -25,6 +25,7 @@ add_library(
     "${FES_IMGUI_ROOT}/imgui_draw.cpp"
     "${FES_IMGUI_ROOT}/imgui_tables.cpp"
     "${FES_IMGUI_ROOT}/imgui_widgets.cpp"
+    "${FES_IMGUI_ROOT}/misc/cpp/imgui_stdlib.cpp"
     "${FES_IMGUI_ROOT}/backends/imgui_impl_sdl3.cpp"
     "${FES_IMGUI_ROOT}/backends/imgui_impl_sdlrenderer3.cpp"
 )

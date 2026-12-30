@@ -1,7 +1,6 @@
 #include "png.h"
 
 #include <fes/console.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -135,20 +134,20 @@ buffer_t unpack_png(buffer_t png) {
     return (buffer_t){chunk.data + 12, chunk.size - 12};
 }
 
-static buffer_t insert_cart(buffer_t wasm, buffer_t cover) {
+static buffer_t insert_cart(buffer_t wasm, buffer_t cover, const char** error) {
     buffer_t end = find_chunk(cover, "IEND");
     if (!end.data || end.size || end.data + 4 != cover.data + cover.size) {
-        fprintf(stderr, "fes-pack: expected a PNG cover ending with an empty IEND\n");
+        *error = "expected a PNG cover ending with an empty IEND";
         return (buffer_t){0};
     }
     if (wasm.size > INT32_MAX - 12U || cover.size > SIZE_MAX - 24 - wasm.size) {
-        fprintf(stderr, "fes-pack: cartridge or cover too large\n");
+        *error = "cartridge or cover too large";
         return (buffer_t){0};
     }
     size_t size = cover.size + 24 + wasm.size;
     uint8_t* png = malloc(size);
     if (!png) {
-        perror("fes-pack: allocating PNG");
+        *error = "not enough memory for the PNG";
         return (buffer_t){0};
     }
     size_t prefix = cover.size - 12;
@@ -164,23 +163,24 @@ static buffer_t insert_cart(buffer_t wasm, buffer_t cover) {
     /* Inserting at a known chunk boundary lets the core reject any pre-existing feSC. */
     fes_cart_info_t info;
     if (fes_cart_inspect(png, size, &info) != FES_OK || info.format != FES_CART_FORMAT_PNG) {
-        fprintf(stderr, "fes-pack: invalid PNG cover, CRC error or existing feSC chunk\n");
+        *error = "invalid PNG cover, CRC error or existing feSC chunk";
         free(png);
         return (buffer_t){0};
     }
     return (buffer_t){png, size};
 }
 
-buffer_t pack_png(buffer_t wasm, buffer_t cover) {
+buffer_t pack_png(buffer_t wasm, buffer_t cover, const char** error) {
+    *error = NULL;
     if (cover.data) {
-        return insert_cart(wasm, cover);
+        return insert_cart(wasm, cover, error);
     }
     buffer_t generated = label();
     if (!generated.data) {
-        perror("fes-pack: allocating label");
+        *error = "not enough memory for the label";
         return (buffer_t){0};
     }
-    buffer_t result = insert_cart(wasm, generated);
+    buffer_t result = insert_cart(wasm, generated, error);
     free(generated.data);
     return result;
 }

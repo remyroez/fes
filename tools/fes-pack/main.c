@@ -1,3 +1,4 @@
+#include "embed.h"
 #include "names.h"
 #include "output.h"
 #include "png.h"
@@ -40,13 +41,21 @@ static buffer_t read_file(const char* path) {
     return (buffer_t){data, size};
 }
 
+/* A null `path` means the standard output. */
 static bool write_file(const char* path, buffer_t bytes, const char* const* inputs, size_t count) {
     output_t out;
-    if (!bytes.data || !output_open(&out, path, inputs, count)) {
+    if (!bytes.data) {
         return false;
     }
-    (void)fwrite(bytes.data, 1, bytes.size, out.file); /* output_close() checks for errors. */
-    return output_close(&out, true);
+    bool ok = output_open(&out, path, inputs, count);
+    if (ok) {
+        (void)fwrite(bytes.data, 1, bytes.size, out.file); /* output_close() checks for errors. */
+        ok = output_close(&out, true);
+    }
+    if (!ok) {
+        fprintf(stderr, "fes-pack: %s\n", out.error);
+    }
+    return ok;
 }
 
 static void quoted(const char* text) {
@@ -82,7 +91,11 @@ static bool inspect(const fes_cart_info_t* info, size_t size, bool json) {
     printf(json ? ",\"save_bytes\":%" PRIu32 "}\n" : "\nsave_bytes: %" PRIu32 "\n",
            info->save_bytes);
     output_t out;
-    return output_open(&out, NULL, NULL, 0) && output_close(&out, true);
+    if (!output_open(&out, NULL, NULL, 0) || !output_close(&out, true)) {
+        fprintf(stderr, "fes-pack: %s\n", out.error);
+        return false;
+    }
+    return true;
 }
 
 static bool embed(buffer_t input, const char* input_path, const char* lang, const char* name,
@@ -92,54 +105,15 @@ static bool embed(buffer_t input, const char* input_path, const char* lang, cons
         fprintf(stderr, "fes-pack: --lang must be c, cpp, rust or zig\n");
         return false;
     }
-    const char* problem = name_problem(language, name);
-    if (problem) {
+    const char* problem = NULL;
+    buffer_t source = embed_source(language, name, input, &problem);
+    if (!source.data) {
         fprintf(stderr, "fes-pack: --name %s %s\n", name ? name : "", problem);
         return false;
     }
-    output_t out;
-    if (!output_open(&out, path, &input_path, 1)) {
-        return false;
-    }
-    FILE* f = out.file;
-    const bool c = language == LANG_C;
-    const bool cpp = language == LANG_CPP;
-    const bool rust = language == LANG_RUST;
-    if (c || cpp) {
-        fprintf(f, "#ifndef FES_EMBED_%s_H\n#define FES_EMBED_%s_H\n", name, name);
-    }
-    if (c) {
-        fprintf(f, "#include <stddef.h>\n#include <stdint.h>\n\nstatic const uint8_t %s[] = {", name);
-        /* C11 has no zero-length array. The logical size remains zero. */
-        if (!input.size) {
-            fputs(" 0 /* empty */ ", f);
-        }
-    } else if (cpp) {
-        fprintf(f, "#include <array>\n#include <cstdint>\n\n"
-                   "inline constexpr std::array<std::uint8_t, %zu> %s = {", input.size, name);
-    } else if (rust) {
-        fputs("pub const ", f);
-        for (const char* p = name; *p; ++p) {
-            fputc(*p >= 'a' && *p <= 'z' ? *p - 'a' + 'A' : *p, f);
-        }
-        fputs(": &[u8] = &[", f);
-    } else {
-        fprintf(f, "pub const %s = [_]u8{", name);
-    }
-    for (size_t i = 0; i < input.size; ++i) {
-        fprintf(f, "%s0x%02x,", i % 12 == 0 ? "\n    " : " ", (unsigned)input.data[i]);
-    }
-    if (input.size) {
-        fputc('\n', f);
-    }
-    fputs(rust ? "];\n" : "};\n", f);
-    if (c) {
-        fprintf(f, "static const size_t %s_size = %zu;\n", name, input.size);
-    }
-    if (c || cpp) {
-        fputs("#endif\n", f);
-    }
-    return output_close(&out, true);
+    const bool ok = write_file(path, source, &input_path, 1);
+    free(source.data);
+    return ok;
 }
 
 typedef struct {
@@ -179,8 +153,13 @@ static bool run(const char* cmd, buffer_t input, options_t opt) {
             return false;
         }
     }
-    buffer_t png = pack_png(input, cover);
+    const char* error = NULL;
+    buffer_t png = pack_png(input, cover, &error);
     free(cover.data);
+    if (!png.data) {
+        fprintf(stderr, "fes-pack: %s\n", error);
+        return false;
+    }
     bool ok = write_file(opt.output, png, inputs, 2);
     free(png.data);
     return ok;

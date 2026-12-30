@@ -418,7 +418,9 @@ typedef struct fes_channel {
     fes_apu_regs_t regs;
 } fes_channel_t;
 
+/* The sound driver. Everything but `mojo` belongs to the save state. */
 typedef struct fes_audio {
+    mojo8_context_t* mojo; /* The APU it plays on. Not owned. */
     fes_channel_t channels[FES_APU_CHANNEL_COUNT];
     fes_player_t sfx[FES_SFX_VOICE_COUNT];
     fes_player_t bgm;
@@ -429,36 +431,37 @@ typedef struct fes_audio {
     fes_sound_bank_t banks[2]; /* Indexed by fes_sound_kind_t. */
 } fes_audio_t;
 
-void fes_audio_reset(fes_console_t* console);
+/* Keeps `mojo`. */
+void fes_audio_reset(fes_audio_t* audio);
 /* Runs the sound driver for one frame. */
-void fes_audio_tick(fes_console_t* console);
+void fes_audio_tick(fes_audio_t* audio);
 void fes_audio_on_dmc_finish(mojo8_context_t* ctx, uint8_t channel, void* user_data);
 
 fes_status_t fes_audio_load_bank(
-    fes_console_t* console,
+    fes_audio_t* audio,
     fes_sound_kind_t kind,
     const uint8_t* data,
     size_t size
 );
-fes_status_t fes_audio_play_sfx(fes_console_t* console, int32_t id, int32_t priority);
-fes_status_t fes_audio_stop_sfx(fes_console_t* console, int32_t id);
-fes_status_t fes_audio_play_bgm(fes_console_t* console, int32_t id, bool loop);
-void fes_audio_stop_bgm(fes_console_t* console);
-void fes_audio_pause_bgm(fes_console_t* console, bool paused);
+fes_status_t fes_audio_play_sfx(fes_audio_t* audio, int32_t id, int32_t priority);
+fes_status_t fes_audio_stop_sfx(fes_audio_t* audio, int32_t id);
+fes_status_t fes_audio_play_bgm(fes_audio_t* audio, int32_t id, bool loop);
+void fes_audio_stop_bgm(fes_audio_t* audio);
+void fes_audio_pause_bgm(fes_audio_t* audio, bool paused);
 
-fes_status_t fes_audio_direct_pulse(fes_console_t* console, const int32_t args[6]);
-fes_status_t fes_audio_direct_triangle(fes_console_t* console, const int32_t args[3]);
-fes_status_t fes_audio_direct_noise(fes_console_t* console, const int32_t args[4]);
-fes_status_t fes_audio_direct_dmc(fes_console_t* console, const int32_t args[4]);
-fes_status_t fes_audio_stop_dmc(fes_console_t* console);
-fes_status_t fes_audio_set_dmc_level(fes_console_t* console, int32_t level);
+fes_status_t fes_audio_direct_pulse(fes_audio_t* audio, const int32_t args[6]);
+fes_status_t fes_audio_direct_triangle(fes_audio_t* audio, const int32_t args[3]);
+fes_status_t fes_audio_direct_noise(fes_audio_t* audio, const int32_t args[4]);
+fes_status_t fes_audio_direct_dmc(fes_audio_t* audio, const int32_t args[4]);
+fes_status_t fes_audio_stop_dmc(fes_audio_t* audio);
+fes_status_t fes_audio_set_dmc_level(fes_audio_t* audio, int32_t level);
 fes_status_t fes_audio_write_dmc(
-    fes_console_t* console,
+    fes_audio_t* audio,
     int32_t offset,
     const uint8_t* data,
     size_t size
 );
-fes_status_t fes_audio_release(fes_console_t* console, int32_t channel);
+fes_status_t fes_audio_release(fes_audio_t* audio, int32_t channel);
 
 void fes_audio_write_state(const fes_audio_t* audio, fes_writer_t* w);
 void fes_audio_read_state(fes_reader_t* r, fes_audio_t* out);
@@ -591,5 +594,8 @@ void fes_console_log(fes_console_t* console, bool from_console, const uint8_t* t
 void fes_console_push_pcm_history(fes_console_t* console);
 
 fes_status_t fes_status_from_mojo8(mojo8_status_t status);
+
+/* The virtual hardware of docs/spec.md section 2. Without a console there are no callbacks. */
+mojo8_config_t fes_mojo8_config(fes_console_t* console);
 
 #endif /* FES_INTERNAL_H */

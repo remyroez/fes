@@ -7,7 +7,7 @@
 #include <imgui.h>
 #include <imgui_impl_sdl3.h>
 #include <imgui_impl_sdlrenderer3.h>
-#include <imgui_internal.h> // DockBuilder
+#include <imgui_internal.h> // DockBuilder, and what has the focus
 
 #include <algorithm>
 #include <array>
@@ -220,7 +220,7 @@ void AppShell::execute(Command command) {
     finish(command, std::move(result));
 }
 
-SessionResult AppShell::perform(const Command& command) {
+SessionResult AppShell::perform(Command& command) {
     switch (command.kind) {
     case Command::Kind::load:
         return session_.load(command.path, command.unsaved);
@@ -241,6 +241,11 @@ SessionResult AppShell::perform(const Command& command) {
     case Command::Kind::load_state:
         return session_.load_state(command.slot);
     case Command::Kind::quit:
+        if (platform_.extension != nullptr && !command.extension_agreed &&
+            !platform_.extension->may_quit()) {
+            return {SessionResult::Status::failed, {}};
+        }
+        command.extension_agreed = true; // Even if the save data now raises another question.
         if (command.unsaved == UnsavedData::store) {
             SessionResult result = session_.store_save_data();
             if (!result.ok()) {
@@ -296,7 +301,7 @@ void AppShell::finish(const Command& command, SessionResult result) {
         // Only without an error: quitting with one would lose save data.
         if (result.ok()) {
             should_quit_ = true;
-        } else {
+        } else if (!result.message.empty()) { // Otherwise, the extension asks the user.
             show_error("Cannot quit: " + result.message);
         }
         break;
@@ -350,6 +355,9 @@ void AppShell::update(std::uint64_t elapsed_ns) {
         elapsed_ns = 0;
     }
 
+    if (platform_.extension != nullptr) {
+        platform_.extension->update(elapsed_ns, settings_);
+    }
     audio_.set_volume(settings_.volume, settings_.muted);
     const bool dialog_open = blocked_command_.has_value() || !error_.empty();
     if (session_.has_cartridge() && crash_.empty() && !paused_ && !dialog_open) {
@@ -381,8 +389,7 @@ void AppShell::run_frames(std::uint64_t elapsed_ns) {
 }
 
 bool AppShell::run_frame(bool with_sound) {
-    const bool keyboard = !capture_ && !ImGui::GetIO().WantTextInput;
-    const SessionResult result = session_.step(input_.poll(keyboard));
+    const SessionResult result = session_.step(input_.poll(!capture_ && !keyboard_is_taken()));
     if (!result.ok()) {
         crash_ = result.message;
         audio_.clear();
@@ -415,6 +422,9 @@ void AppShell::recreate_textures() {
     screen_.reset();
     screen_.update(screen_rgba_);
     debug_ui_.reset_textures();
+    if (platform_.extension != nullptr) {
+        platform_.extension->reset_textures();
+    }
     ImGui_ImplSDLRenderer3_DestroyDeviceObjects(); // The next frame creates the fonts again.
 }
 
@@ -441,7 +451,7 @@ void AppShell::handle_event(const SDL_Event& event) {
         return;
     }
     ImGui_ImplSDL3_ProcessEvent(&event);
-    if (!is_key || event.type == SDL_EVENT_KEY_UP || !ImGui::GetIO().WantTextInput) {
+    if (!is_key || event.type == SDL_EVENT_KEY_UP || !keyboard_is_taken()) {
         input_.handle_event(event);
     }
     switch (event.type) {
@@ -453,7 +463,8 @@ void AppShell::handle_event(const SDL_Event& event) {
         recreate_textures();
         break;
     case SDL_EVENT_DROP_FILE:
-        if (event.drop.data != nullptr) {
+        if (event.drop.data != nullptr &&
+            (platform_.extension == nullptr || !platform_.extension->open_file(event.drop.data))) {
             open_cartridge(event.drop.data);
         }
         break;
@@ -465,12 +476,27 @@ void AppShell::handle_event(const SDL_Event& event) {
     }
 }
 
+bool AppShell::shortcuts_are_blocked() const {
+    // WantTextInput lags behind by a frame when a text field gets the focus.
+    const ImGuiContext& imgui = *ImGui::GetCurrentContext();
+    const bool typing = imgui.IO.WantTextInput ||
+                        (imgui.ActiveId != 0U && imgui.ActiveId == imgui.InputTextState.ID);
+    return typing || blocked_command_.has_value() || !error_.empty() ||
+           ImGui::GetTopMostPopupModal() != nullptr;
+}
+
+bool AppShell::keyboard_is_taken() const {
+    return shortcuts_are_blocked() ||
+           (platform_.extension != nullptr && platform_.extension->wants_keyboard());
+}
+
 void AppShell::handle_key(const SDL_KeyboardEvent& key) {
-    if (ImGui::GetIO().WantTextInput || blocked_command_ || !error_.empty()) {
+    if (shortcuts_are_blocked()) {
         return;
     }
     const bool has_cartridge = session_.has_cartridge();
-    if (key.key == SDLK_F10 && has_cartridge) {
+    const bool taken = keyboard_is_taken(); // Only shortcuts with Ctrl work everywhere.
+    if (key.key == SDLK_F10 && has_cartridge && !taken) {
         push(Command::Kind::step); // Holding the key runs in slow motion.
         return;
     }
@@ -485,7 +511,7 @@ void AppShell::handle_key(const SDL_KeyboardEvent& key) {
         }
         return;
     }
-    if (!has_cartridge || (key.mod & SDL_KMOD_ALT) != 0 || input_.bindings.uses(key.scancode)) {
+    if (!has_cartridge || taken || (key.mod & SDL_KMOD_ALT) != 0 || input_.bindings.uses(key.scancode)) {
         return; // Keys of the game win.
     }
     if (key.key == SDLK_F5) {
@@ -509,6 +535,18 @@ void AppShell::draw() {
     draw_screen();
     debug_ui_.draw(session_, settings_);
     draw_controls_window();
+    if (platform_.extension != nullptr) {
+        ShellRequests requests;
+        platform_.extension->draw(session_, requests);
+        if (!requests.open_cartridge.empty()) {
+            open_cartridge(std::move(requests.open_cartridge));
+        }
+        if (requests.quit) {
+            commands_.push_back(
+                {.kind = Command::Kind::quit, .path = {}, .extension_agreed = true}
+            );
+        }
+    }
     draw_dialogs();
 
     ImGui::Render();
@@ -536,6 +574,9 @@ void AppShell::draw_menu_bar() {
     menu("View", [this] { draw_view_menu(); });
     menu("Audio", [this] { draw_audio_menu(); });
     menu("Debug", [this] { draw_debug_menu(); });
+    if (platform_.extension != nullptr) {
+        platform_.extension->draw_menus();
+    }
     if (!crash_.empty()) {
         ImGui::TextColored(ImVec4(1.0F, 0.4F, 0.4F, 1.0F), "Crashed");
     } else if (paused_) {
@@ -660,6 +701,11 @@ void AppShell::draw_dock_space() {
         const ImGuiID bottom =
             ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, 0.25F, nullptr, &center);
         ImGui::DockBuilderDockWindow(kScreenWindow, center);
+        if (platform_.extension != nullptr) {
+            for (const char* window : platform_.extension->docked_windows()) {
+                ImGui::DockBuilderDockWindow(window, center);
+            }
+        }
         for (const char* window : {kPpuWindow, kApuWindow, kSystemWindow}) {
             ImGui::DockBuilderDockWindow(window, side);
         }

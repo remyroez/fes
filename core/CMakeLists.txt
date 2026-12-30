@@ -10,6 +10,7 @@ add_library(
     src/debug.c
     src/hash.c
     src/palette_2c02.c
+    src/preview.c
     src/save.c
     src/state.c
     src/video.c

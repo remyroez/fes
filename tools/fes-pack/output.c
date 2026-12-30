@@ -20,27 +20,118 @@
 
 #ifdef _WIN32
 
-static char* real_path(const char* path) {
-    return _fullpath(NULL, path, 0);
+/*
+ * The hosts pass UTF-8. The CLI passes its arguments, which are in the system's code page; such a
+ * text is only by accident valid UTF-8. The result is owned.
+ */
+static wchar_t* widen(const char* path) {
+    UINT code_page = CP_UTF8;
+    int size = MultiByteToWideChar(code_page, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+    if (!size) {
+        code_page = CP_ACP;
+        size = MultiByteToWideChar(code_page, 0, path, -1, NULL, 0);
+    }
+    wchar_t* wide = size > 0 ? malloc((size_t)size * sizeof(*wide)) : NULL;
+    if (!wide || !MultiByteToWideChar(code_page, 0, path, -1, wide, size)) {
+        free(wide);
+        errno = EINVAL;
+        return NULL;
+    }
+    return wide;
 }
 
+/* Opens a file or directory only to ask about it, whatever others do with it. Follows links. */
+static HANDLE open_for_query(const char* path) {
+    wchar_t* wide = widen(path);
+    if (!wide) {
+        return INVALID_HANDLE_VALUE;
+    }
+    HANDLE handle = CreateFileW(wide, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    free(wide);
+    return handle;
+}
+
+/* The path of an existing file behind all links, as UTF-8. */
+static char* real_path(const char* path) {
+    HANDLE handle = open_for_query(path);
+    if (handle == INVALID_HANDLE_VALUE) {
+        return NULL;
+    }
+    char* result = NULL;
+    const DWORD room = GetFinalPathNameByHandleW(handle, NULL, 0, FILE_NAME_NORMALIZED);
+    wchar_t* wide = room ? malloc((size_t)room * sizeof(*wide)) : NULL;
+    if (wide) {
+        const DWORD length = GetFinalPathNameByHandleW(handle, wide, room, FILE_NAME_NORMALIZED);
+        const int size =
+            length && length < room ? WideCharToMultiByte(CP_UTF8, 0, wide, -1, NULL, 0, NULL, NULL)
+                                    : 0;
+        result = size > 0 ? malloc((size_t)size) : NULL;
+        if (result && !WideCharToMultiByte(CP_UTF8, 0, wide, -1, result, size, NULL, NULL)) {
+            free(result);
+            result = NULL;
+        }
+    }
+    free(wide);
+    CloseHandle(handle);
+    return result;
+}
+
+static bool file_information(const char* path, BY_HANDLE_FILE_INFORMATION* out) {
+    HANDLE handle = open_for_query(path);
+    if (handle == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    const bool ok = GetFileInformationByHandle(handle, out) != 0;
+    CloseHandle(handle);
+    return ok;
+}
+
+/* Also recognizes links, short names, and other spellings of a path. */
 static bool is_same_file(const char* a, const char* b) {
-    char* full_a = real_path(a);
-    char* full_b = real_path(b);
-    const bool same = full_a && full_b && !_stricmp(full_a, full_b);
-    free(full_a);
-    free(full_b);
-    return same;
+    BY_HANDLE_FILE_INFORMATION info_a;
+    BY_HANDLE_FILE_INFORMATION info_b;
+    return file_information(a, &info_a) && file_information(b, &info_b) &&
+           info_a.dwVolumeSerialNumber == info_b.dwVolumeSerialNumber &&
+           info_a.nFileIndexHigh == info_b.nFileIndexHigh &&
+           info_a.nFileIndexLow == info_b.nFileIndexLow;
 }
 
 static bool is_directly_writable(const char* path) {
+    wchar_t* wide = widen(path);
     struct _stat64 info;
-    return !_stat64(path, &info) && !(info.st_mode & _S_IFREG);
+    const bool result = wide && !_wstat64(wide, &info) && !(info.st_mode & _S_IFREG);
+    free(wide);
+    return result;
+}
+
+static FILE* open_file(const char* path, const char* mode) {
+    wchar_t* wide = widen(path);
+    wchar_t* wide_mode = widen(mode);
+    FILE* file = wide && wide_mode ? _wfopen(wide, wide_mode) : NULL;
+    const int error = errno;
+    free(wide);
+    free(wide_mode);
+    errno = error;
+    return file;
+}
+
+static void remove_file(const char* path) {
+    wchar_t* wide = widen(path);
+    if (wide) {
+        (void)_wremove(wide);
+    }
+    free(wide);
 }
 
 static bool prepare(FILE* file, const char* target) {
     (void)file;
-    return _access(target, 0) || !_access(target, 2);
+    wchar_t* wide = widen(target);
+    const bool ok = wide && (_waccess(wide, 0) || !_waccess(wide, 2));
+    const int error = errno;
+    free(wide);
+    errno = error;
+    return ok;
 }
 
 static bool flush_to_disk(FILE* file) {
@@ -48,11 +139,17 @@ static bool flush_to_disk(FILE* file) {
 }
 
 static bool replace(const char* from, const char* to) {
-    if (MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        return true;
+    wchar_t* wide_from = widen(from);
+    wchar_t* wide_to = widen(to);
+    const bool ok = wide_from && wide_to &&
+                    MoveFileExW(wide_from, wide_to,
+                                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    free(wide_from);
+    free(wide_to);
+    if (!ok) {
+        errno = EACCES;
     }
-    errno = EACCES;
-    return false;
+    return ok;
 }
 
 static long process_id(void) {
@@ -80,6 +177,14 @@ static bool is_same_file(const char* a, const char* b) {
 static bool is_directly_writable(const char* path) {
     struct stat info;
     return !stat(path, &info) && !S_ISREG(info.st_mode);
+}
+
+static FILE* open_file(const char* path, const char* mode) {
+    return fopen(path, mode);
+}
+
+static void remove_file(const char* path) {
+    (void)remove(path);
 }
 
 /* Treats an existing target as if the file were opened: write protection counts, and modes stay. */
@@ -136,7 +241,7 @@ static FILE* create_temporary(const char* target, char** name) {
     memcpy(*name, target, directory);
     for (int i = 0; i < 100; ++i) {
         (void)snprintf(*name + directory, size - directory, ".fes-pack-%ld-%d.tmp", process_id(), i);
-        FILE* file = fopen(*name, "wbx");
+        FILE* file = open_file(*name, "wbx");
         if (file || errno != EEXIST) {
             return file;
         }
@@ -144,8 +249,10 @@ static FILE* create_temporary(const char* target, char** name) {
     return NULL;
 }
 
-static bool failed(const char* name) {
-    fprintf(stderr, "fes-pack: cannot write %s: %s\n", name, strerror(errno));
+static bool failed(output_t* out) {
+    (void)snprintf(
+        out->error, sizeof(out->error), "cannot write %s: %s", out->name, strerror(errno)
+    );
     return false;
 }
 
@@ -157,14 +264,14 @@ bool output_open(output_t* out, const char* path, const char* const* inputs, siz
     out->name = path;
     for (size_t i = 0; i < input_count; ++i) {
         if (inputs[i] && is_same_file(path, inputs[i])) {
-            fprintf(stderr, "fes-pack: the output %s is the same file as the input %s\n", path,
-                    inputs[i]);
+            (void)snprintf(out->error, sizeof(out->error),
+                           "the output %s is the same file as the input %s", path, inputs[i]);
             return false;
         }
     }
     if (is_directly_writable(path)) {
-        out->file = fopen(path, "wb"); /* Fails for directories. */
-        return out->file ? true : failed(path);
+        out->file = open_file(path, "wb"); /* Fails for directories. */
+        return out->file ? true : failed(out);
     }
     /* Behind a link, replace the file and not the link. */
     out->target = real_path(path);
@@ -175,10 +282,10 @@ bool output_open(output_t* out, const char* path, const char* const* inputs, siz
     if (out->file && prepare(out->file, out->target)) {
         return true;
     }
-    (void)failed(path);
+    (void)failed(out);
     if (out->file) {
         (void)fclose(out->file);
-        (void)remove(out->temporary);
+        remove_file(out->temporary);
     }
     free(out->temporary);
     free(out->target);
@@ -196,12 +303,12 @@ bool output_close(output_t* out, bool ok) {
         written = written && (!ok || replace(out->temporary, out->target));
         if (!ok || !written) {
             const int error = errno;
-            (void)remove(out->temporary);
+            remove_file(out->temporary);
             errno = error;
         }
     }
     if (ok && !written) {
-        (void)failed(out->name);
+        (void)failed(out);
     }
     free(out->temporary);
     free(out->target);

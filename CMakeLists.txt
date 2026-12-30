@@ -10,6 +10,7 @@ project(
 option(FES_BUILD_TESTS "Build FES unit and integration tests" ${PROJECT_IS_TOP_LEVEL})
 option(FES_BUILD_SDL3_HOST "Build the standalone SDL3 + ImGui host" ON)
 option(FES_BUILD_TOOLS "Build FES CLI tools (fes-pack)" ON)
+option(FES_BUILD_EXAMPLES "Build FES example cartridges" ${PROJECT_IS_TOP_LEVEL})
 option(FES_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(
   FES_MOJO8_ALLOW_FETCHCONTENT
@@ -121,6 +122,11 @@ if(FES_BUILD_TESTS)
   add_subdirectory(tests)
 endif()
 
-if(FES_BUILD_TOOLS)
+# Its library also serves the editors of the standalone host, but nothing in hosts/common.
+if(FES_BUILD_TOOLS OR FES_BUILD_SDL3_HOST)
   add_subdirectory(tools/fes-pack)
+endif()
+
+if(FES_BUILD_EXAMPLES)
+  add_subdirectory(examples/carts/super_fes_bros)
 endif()

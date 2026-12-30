@@ -70,13 +70,31 @@ function(embed lang prefix suffix)
   endforeach()
 endfunction()
 
-set(guard "#ifndef FES_EMBED_Tile_1_H\n#define FES_EMBED_Tile_1_H\n")
+set(guard "#ifndef FES_EMBED_H_Tile_1\n#define FES_EMBED_H_Tile_1\n")
 embed(c "${guard}#include <stddef.h>\n#include <stdint.h>\n\nstatic const uint8_t Tile_1[] = {"
         "};\nstatic const size_t Tile_1_size = @N@;\n#endif")
 embed(cpp "${guard}#include <array>\n#include <cstdint>\n\ninline constexpr std::array<std::uint8_t, @N@> Tile_1 = {"
           "};\n#endif")
 embed(rust "pub const TILE_1: &[u8] = &[" "];")
 embed(zig "pub const Tile_1 = [_]u8{" "};")
+
+# Include guards are not reserved names, and differ if the names do.
+foreach(lang IN ITEMS c cpp)
+  run(0 "${CLI}" embed asset.bin --lang ${lang} --name tile_)
+  if(NOT output MATCHES "^#ifndef ([A-Za-z0-9_]+)\n#define ([A-Za-z0-9_]+)\n" OR
+     NOT CMAKE_MATCH_1 STREQUAL CMAKE_MATCH_2 OR CMAKE_MATCH_1 MATCHES "^_|__")
+    message(FATAL_ERROR "Bad include guard: ${output}")
+  endif()
+endforeach()
+set(guards "")
+foreach(name IN ITEMS tile tile_ tile__a tile_a)
+  run(0 "${CLI}" embed asset.bin --lang c --name ${name})
+  string(REGEX MATCH "#ifndef [^\n]+" line "${output}")
+  if(line IN_LIST guards)
+    message(FATAL_ERROR "Two arrays share a guard: ${line}")
+  endif()
+  list(APPEND guards "${line}")
+endforeach()
 
 # ---- Names that the generated code could not define ----
 

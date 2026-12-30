@@ -27,8 +27,8 @@ typedef struct fes_triggers {
     bool phase;
 } fes_triggers_t;
 
-static fes_channel_t* fes_channel(fes_console_t* console, uint32_t ch) {
-    return &console->audio.channels[ch];
+static fes_channel_t* fes_channel(fes_audio_t* audio, uint32_t ch) {
+    return &audio->channels[ch];
 }
 
 /* ---- Register writes ---- */
@@ -44,7 +44,7 @@ static mojo8_audio_envelope_t fes_unpack_envelope(uint8_t vol_env, bool restart)
 }
 
 static fes_status_t fes_write_pulse(
-    fes_console_t* console,
+    fes_audio_t* audio,
     uint32_t ch,
     const fes_apu_regs_t* regs,
     fes_triggers_t triggers
@@ -68,12 +68,12 @@ static fes_status_t fes_write_pulse(
         .reload_length = triggers.length,
         .reset_phase = triggers.phase,
     };
-    fes_channel(console, ch)->regs = *regs;
-    return fes_status_from_mojo8(mojo8_audio_set_pulse(console->mojo, (uint8_t)ch, &params));
+    fes_channel(audio, ch)->regs = *regs;
+    return fes_status_from_mojo8(mojo8_audio_set_pulse(audio->mojo, (uint8_t)ch, &params));
 }
 
 static fes_status_t fes_write_triangle(
-    fes_console_t* console,
+    fes_audio_t* audio,
     const fes_apu_regs_t* regs,
     fes_triggers_t triggers
 ) {
@@ -89,12 +89,12 @@ static fes_status_t fes_write_triangle(
         .length_counter = (uint8_t)(regs->length & FES_LENGTH_VALUE_MASK),
         .reload_length = triggers.length,
     };
-    fes_channel(console, FES_APU_TRIANGLE)->regs = *regs;
-    return fes_status_from_mojo8(mojo8_audio_set_triangle(console->mojo, 0U, &params));
+    fes_channel(audio, FES_APU_TRIANGLE)->regs = *regs;
+    return fes_status_from_mojo8(mojo8_audio_set_triangle(audio->mojo, 0U, &params));
 }
 
 static fes_status_t fes_write_noise(
-    fes_console_t* console,
+    fes_audio_t* audio,
     const fes_apu_regs_t* regs,
     fes_triggers_t triggers
 ) {
@@ -108,15 +108,15 @@ static fes_status_t fes_write_noise(
         .length_counter = (uint8_t)(regs->length & FES_LENGTH_VALUE_MASK),
         .reload_length = triggers.length,
     };
-    fes_channel(console, FES_APU_NOISE)->regs = *regs;
-    return fes_status_from_mojo8(mojo8_audio_set_noise(console->mojo, 0U, &params));
+    fes_channel(audio, FES_APU_NOISE)->regs = *regs;
+    return fes_status_from_mojo8(mojo8_audio_set_noise(audio->mojo, 0U, &params));
 }
 
 /* Starts the sample described by `regs`, or stops the channel if it is not enabled. */
-static fes_status_t fes_write_dmc(fes_console_t* console, const fes_apu_regs_t* regs) {
-    fes_channel(console, FES_APU_DMC)->regs = *regs;
+static fes_status_t fes_write_dmc(fes_audio_t* audio, const fes_apu_regs_t* regs) {
+    fes_channel(audio, FES_APU_DMC)->regs = *regs;
     if (!regs->enabled) {
-        return fes_status_from_mojo8(mojo8_audio_dmc_stop(console->mojo, 0U));
+        return fes_status_from_mojo8(mojo8_audio_dmc_stop(audio->mojo, 0U));
     }
     const mojo8_dmc_play_t play = {
         .timer_period = regs->period,
@@ -126,27 +126,27 @@ static fes_status_t fes_write_dmc(fes_console_t* console, const fes_apu_regs_t* 
         .irq_enabled = (regs->dmc_flags & FES_DMC_IRQ) != 0U,
         .pan = MOJO8_PAN_CENTER,
     };
-    return fes_status_from_mojo8(mojo8_audio_dmc_start(console->mojo, 0U, &play));
+    return fes_status_from_mojo8(mojo8_audio_dmc_start(audio->mojo, 0U, &play));
 }
 
-static void fes_silence(fes_console_t* console, uint32_t ch) {
+static void fes_silence(fes_audio_t* audio, uint32_t ch) {
     const fes_triggers_t none = {false, false, false, false, false};
     fes_apu_regs_t regs;
     memset(&regs, 0, sizeof(regs));
     switch (ch) {
     case FES_APU_PULSE1:
     case FES_APU_PULSE2:
-        (void)fes_write_pulse(console, ch, &regs, none);
+        (void)fes_write_pulse(audio, ch, &regs, none);
         break;
     case FES_APU_TRIANGLE:
-        (void)fes_write_triangle(console, &regs, none);
+        (void)fes_write_triangle(audio, &regs, none);
         break;
     case FES_APU_NOISE:
         regs.period = fes_noise_periods[0]; /* 0 is not a valid period. */
-        (void)fes_write_noise(console, &regs, none);
+        (void)fes_write_noise(audio, &regs, none);
         break;
     default:
-        (void)fes_write_dmc(console, &regs);
+        (void)fes_write_dmc(audio, &regs);
         break;
     }
 }
@@ -154,9 +154,9 @@ static void fes_silence(fes_console_t* console, uint32_t ch) {
 /* ---- Low-level API ---- */
 
 /* The channel now belongs to the cartridge until it is released or a new sound claims it. */
-static void fes_claim(fes_console_t* console, uint32_t ch) {
-    fes_channel(console, ch)->direct = true;
-    fes_channel(console, ch)->owner = FES_APU_OWNER_DIRECT;
+static void fes_claim(fes_audio_t* audio, uint32_t ch) {
+    fes_channel(audio, ch)->direct = true;
+    fes_channel(audio, ch)->owner = FES_APU_OWNER_DIRECT;
 }
 
 static bool fes_has_only(int32_t value, uint32_t bits) {
@@ -164,7 +164,7 @@ static bool fes_has_only(int32_t value, uint32_t bits) {
 }
 
 /* args: channel, period, duty, vol_env, sweep, len_flags */
-fes_status_t fes_audio_direct_pulse(fes_console_t* console, const int32_t args[6]) {
+fes_status_t fes_audio_direct_pulse(fes_audio_t* audio, const int32_t args[6]) {
     const uint32_t env = (uint32_t)args[3];
     const uint32_t sweep = (uint32_t)args[4];
     const uint32_t length = (uint32_t)args[5];
@@ -191,12 +191,12 @@ fes_status_t fes_audio_direct_pulse(fes_console_t* console, const int32_t args[6
         .length = (length & FES_LENGTH_RELOAD) != 0U,
         .phase = (length & FES_LENGTH_PHASE) != 0U,
     };
-    fes_claim(console, ch);
-    return fes_write_pulse(console, ch, &regs, triggers);
+    fes_claim(audio, ch);
+    return fes_write_pulse(audio, ch, &regs, triggers);
 }
 
 /* args: period, linear, len_flags */
-fes_status_t fes_audio_direct_triangle(fes_console_t* console, const int32_t args[3]) {
+fes_status_t fes_audio_direct_triangle(fes_audio_t* audio, const int32_t args[3]) {
     const uint32_t linear = (uint32_t)args[1];
     const uint32_t length = (uint32_t)args[2];
     if (!fes_has_only(args[1], 0x3FFU) || !fes_has_only(args[2], 0xBFFU)) {
@@ -215,12 +215,12 @@ fes_status_t fes_audio_direct_triangle(fes_console_t* console, const int32_t arg
         .length = (length & FES_LENGTH_RELOAD) != 0U,
         .linear = (linear & FES_LINEAR_RELOAD) != 0U,
     };
-    fes_claim(console, FES_APU_TRIANGLE);
-    return fes_write_triangle(console, &regs, triggers);
+    fes_claim(audio, FES_APU_TRIANGLE);
+    return fes_write_triangle(audio, &regs, triggers);
 }
 
 /* args: period, short_mode, vol_env, len_flags */
-fes_status_t fes_audio_direct_noise(fes_console_t* console, const int32_t args[4]) {
+fes_status_t fes_audio_direct_noise(fes_audio_t* audio, const int32_t args[4]) {
     const uint32_t env = (uint32_t)args[2];
     const uint32_t length = (uint32_t)args[3];
     if (!fes_has_only(args[1], 1U) || !fes_has_only(args[2], 0x7FU) ||
@@ -241,12 +241,12 @@ fes_status_t fes_audio_direct_noise(fes_console_t* console, const int32_t args[4
         .envelope = (env & FES_ENV_RESTART) != 0U,
         .length = (length & FES_LENGTH_RELOAD) != 0U,
     };
-    fes_claim(console, FES_APU_NOISE);
-    return fes_write_noise(console, &regs, triggers);
+    fes_claim(audio, FES_APU_NOISE);
+    return fes_write_noise(audio, &regs, triggers);
 }
 
 /* args: period, offset, len, flags */
-fes_status_t fes_audio_direct_dmc(fes_console_t* console, const int32_t args[4]) {
+fes_status_t fes_audio_direct_dmc(fes_audio_t* audio, const int32_t args[4]) {
     if (!fes_has_only(args[3], FES_DMC_LOOP | FES_DMC_IRQ)) {
         return FES_ERR_INVALID_ARG;
     }
@@ -262,27 +262,27 @@ fes_status_t fes_audio_direct_dmc(fes_console_t* console, const int32_t args[4])
         .dmc_length = (uint16_t)args[2],
         .dmc_flags = (uint8_t)args[3],
     };
-    fes_claim(console, FES_APU_DMC);
-    return fes_write_dmc(console, &regs);
+    fes_claim(audio, FES_APU_DMC);
+    return fes_write_dmc(audio, &regs);
 }
 
-fes_status_t fes_audio_stop_dmc(fes_console_t* console) {
-    fes_apu_regs_t regs = fes_channel(console, FES_APU_DMC)->regs;
+fes_status_t fes_audio_stop_dmc(fes_audio_t* audio) {
+    fes_apu_regs_t regs = fes_channel(audio, FES_APU_DMC)->regs;
     regs.enabled = false;
-    fes_claim(console, FES_APU_DMC);
-    return fes_write_dmc(console, &regs);
+    fes_claim(audio, FES_APU_DMC);
+    return fes_write_dmc(audio, &regs);
 }
 
-fes_status_t fes_audio_set_dmc_level(fes_console_t* console, int32_t level) {
+fes_status_t fes_audio_set_dmc_level(fes_audio_t* audio, int32_t level) {
     if (!fes_has_only(level, MOJO8_AUDIO_MAX_DMC_LEVEL)) {
         return FES_ERR_OUT_OF_RANGE;
     }
-    console->audio.dmc_level = (uint8_t)level;
-    return fes_status_from_mojo8(mojo8_audio_dmc_set_level(console->mojo, 0U, (uint8_t)level));
+    audio->dmc_level = (uint8_t)level;
+    return fes_status_from_mojo8(mojo8_audio_dmc_set_level(audio->mojo, 0U, (uint8_t)level));
 }
 
 fes_status_t fes_audio_write_dmc(
-    fes_console_t* console,
+    fes_audio_t* audio,
     int32_t offset,
     const uint8_t* data,
     size_t size
@@ -294,20 +294,20 @@ fes_status_t fes_audio_write_dmc(
     if (size == 0U) {
         return FES_OK;
     }
-    memcpy(console->audio.dmc_memory + offset, data, size);
+    memcpy(audio->dmc_memory + offset, data, size);
     return fes_status_from_mojo8(
-        mojo8_audio_dmc_write_memory(console->mojo, (size_t)offset, data, size)
+        mojo8_audio_dmc_write_memory(audio->mojo, (size_t)offset, data, size)
     );
 }
 
-fes_status_t fes_audio_release(fes_console_t* console, int32_t channel) {
+fes_status_t fes_audio_release(fes_audio_t* audio, int32_t channel) {
     if (channel < -1 || channel >= (int32_t)FES_APU_CHANNEL_COUNT) {
         return FES_ERR_OUT_OF_RANGE;
     }
     for (int32_t ch = 0; ch < (int32_t)FES_APU_CHANNEL_COUNT; ++ch) {
         if (channel == -1 || channel == ch) {
             /* The next driver tick silences the channel or gives it back to a sound. */
-            console->audio.channels[ch].direct = false;
+            audio->channels[ch].direct = false;
         }
     }
     return FES_OK;
@@ -497,7 +497,7 @@ static void fes_player_tick(
 
 /* Writes a stream's current sound to its channel. `taken_over`: another owner played before. */
 static void fes_stream_apply(
-    fes_console_t* console,
+    fes_audio_t* audio,
     uint32_t ch,
     fes_stream_t* s,
     bool taken_over
@@ -517,16 +517,16 @@ static void fes_stream_apply(
         regs.duty = s->duty;
         regs.vol_env = s->vol_env;
         regs.sweep = s->sweep;
-        (void)fes_write_pulse(console, ch, &regs, triggers);
+        (void)fes_write_pulse(audio, ch, &regs, triggers);
         break;
     case FES_APU_TRIANGLE:
         regs.enabled = regs.enabled && (s->vol_env & FES_ENV_VALUE_MASK) != 0U;
-        (void)fes_write_triangle(console, &regs, triggers);
+        (void)fes_write_triangle(audio, &regs, triggers);
         break;
     case FES_APU_NOISE:
         regs.duty = s->duty;
         regs.vol_env = s->vol_env;
-        (void)fes_write_noise(console, &regs, triggers);
+        (void)fes_write_noise(audio, &regs, triggers);
         break;
     default:
         /* Samples start with their note. One that was cut off by another owner is not resumed. */
@@ -537,7 +537,7 @@ static void fes_stream_apply(
             if (regs.dmc_offset + regs.dmc_length > (int32_t)FES_DMC_MEMORY_BYTES) {
                 regs.enabled = false;
             }
-            (void)fes_write_dmc(console, &regs);
+            (void)fes_write_dmc(audio, &regs);
         }
         break;
     }
@@ -563,30 +563,30 @@ static fes_player_t* fes_best_sfx(fes_audio_t* a, uint32_t ch) {
     return best;
 }
 
-void fes_audio_tick(fes_console_t* console) {
-    fes_audio_t* a = &console->audio;
-    if (!a->bgm_paused) {
-        fes_player_tick(&a->bgm, &a->banks[FES_SOUND_BGM], &a->bgm.loop);
+void fes_audio_tick(fes_audio_t* audio) {
+    if (!audio->bgm_paused) {
+        fes_player_tick(&audio->bgm, &audio->banks[FES_SOUND_BGM], &audio->bgm.loop);
     }
     for (uint32_t i = 0U; i < FES_SFX_VOICE_COUNT; ++i) {
-        fes_player_tick(&a->sfx[i], &a->banks[FES_SOUND_SFX], NULL);
+        fes_player_tick(&audio->sfx[i], &audio->banks[FES_SOUND_SFX], NULL);
     }
 
     for (uint32_t ch = 0U; ch < FES_APU_CHANNEL_COUNT; ++ch) {
-        fes_channel_t* channel = &a->channels[ch];
+        fes_channel_t* channel = &audio->channels[ch];
         if (channel->direct) {
             continue;
         }
-        fes_player_t* player = fes_best_sfx(a, ch);
+        fes_player_t* player = fes_best_sfx(audio, ch);
         uint8_t owner = FES_APU_OWNER_SFX;
-        if (player == NULL && a->bgm.active && !a->bgm_paused && a->bgm.streams[ch].active) {
-            player = &a->bgm;
+        if (player == NULL && audio->bgm.active && !audio->bgm_paused &&
+            audio->bgm.streams[ch].active) {
+            player = &audio->bgm;
             owner = FES_APU_OWNER_BGM;
         }
         if (player == NULL) {
             if (channel->owner != FES_APU_OWNER_NONE) {
                 channel->owner = FES_APU_OWNER_NONE;
-                fes_silence(console, ch);
+                fes_silence(audio, ch);
             }
             continue;
         }
@@ -594,7 +594,7 @@ void fes_audio_tick(fes_console_t* console) {
         channel->owner = owner;
         channel->owner_serial = player->serial;
         if (taken_over || player->streams[ch].dirty) {
-            fes_stream_apply(console, ch, &player->streams[ch], taken_over);
+            fes_stream_apply(audio, ch, &player->streams[ch], taken_over);
         }
     }
 }
@@ -609,7 +609,7 @@ static void fes_reclaim(fes_audio_t* a, uint32_t mask) {
 }
 
 fes_status_t fes_audio_load_bank(
-    fes_console_t* console,
+    fes_audio_t* audio,
     fes_sound_kind_t kind,
     const uint8_t* data,
     size_t size
@@ -620,14 +620,13 @@ fes_status_t fes_audio_load_bank(
         return status;
     }
     /* The players point into the old bank, so stopping them is not enough. */
-    fes_audio_t* a = &console->audio;
     if (kind == FES_SOUND_SFX) {
-        memset(a->sfx, 0, sizeof(a->sfx));
+        memset(audio->sfx, 0, sizeof(audio->sfx));
     } else {
-        memset(&a->bgm, 0, sizeof(a->bgm));
-        a->bgm_paused = false;
+        memset(&audio->bgm, 0, sizeof(audio->bgm));
+        audio->bgm_paused = false;
     }
-    fes_sound_bank_t* bank = &a->banks[kind];
+    fes_sound_bank_t* bank = &audio->banks[kind];
     memcpy(bank->data, data, size);
     memset(bank->data + size, 0, sizeof(bank->data) - size);
     bank->size = (uint32_t)size;
@@ -635,49 +634,48 @@ fes_status_t fes_audio_load_bank(
     return FES_OK;
 }
 
-fes_status_t fes_audio_play_sfx(fes_console_t* console, int32_t id, int32_t priority) {
-    fes_audio_t* a = &console->audio;
-    const fes_sound_bank_t* bank = &a->banks[FES_SOUND_SFX];
+fes_status_t fes_audio_play_sfx(fes_audio_t* audio, int32_t id, int32_t priority) {
+    const fes_sound_bank_t* bank = &audio->banks[FES_SOUND_SFX];
     if (id < 0 || (uint32_t)id >= bank->count || priority < 0 || priority > UINT8_MAX) {
         return FES_ERR_OUT_OF_RANGE;
     }
     /* Restart the effect if it is playing; else use a free voice; else replace the least one. */
     fes_player_t* target = NULL;
     for (uint32_t i = 0U; i < FES_SFX_VOICE_COUNT && target == NULL; ++i) {
-        if (a->sfx[i].active && a->sfx[i].id == (uint32_t)id) {
-            target = &a->sfx[i];
+        if (audio->sfx[i].active && audio->sfx[i].id == (uint32_t)id) {
+            target = &audio->sfx[i];
         }
     }
     for (uint32_t i = 0U; i < FES_SFX_VOICE_COUNT && target == NULL; ++i) {
-        if (!a->sfx[i].active) {
-            target = &a->sfx[i];
+        if (!audio->sfx[i].active) {
+            target = &audio->sfx[i];
         }
     }
     if (target == NULL) {
-        target = &a->sfx[0];
+        target = &audio->sfx[0];
         for (uint32_t i = 1U; i < FES_SFX_VOICE_COUNT; ++i) {
-            const fes_player_t* p = &a->sfx[i];
+            const fes_player_t* p = &audio->sfx[i];
             if (p->priority < target->priority ||
                 (p->priority == target->priority && p->serial < target->serial)) {
-                target = &a->sfx[i];
+                target = &audio->sfx[i];
             }
         }
         if (target->priority > priority) {
             return FES_ERR_LIMIT;
         }
     }
-    const uint32_t mask = fes_player_start(target, bank, (uint32_t)id, ++a->next_serial);
+    const uint32_t mask = fes_player_start(target, bank, (uint32_t)id, ++audio->next_serial);
     target->priority = (uint8_t)priority;
-    fes_reclaim(a, mask);
+    fes_reclaim(audio, mask);
     return FES_OK;
 }
 
-fes_status_t fes_audio_stop_sfx(fes_console_t* console, int32_t id) {
+fes_status_t fes_audio_stop_sfx(fes_audio_t* audio, int32_t id) {
     if (id < -1) {
         return FES_ERR_OUT_OF_RANGE;
     }
     for (uint32_t i = 0U; i < FES_SFX_VOICE_COUNT; ++i) {
-        fes_player_t* p = &console->audio.sfx[i];
+        fes_player_t* p = &audio->sfx[i];
         if (id == -1 || p->id == (uint32_t)id) {
             p->active = false;
         }
@@ -685,32 +683,33 @@ fes_status_t fes_audio_stop_sfx(fes_console_t* console, int32_t id) {
     return FES_OK;
 }
 
-fes_status_t fes_audio_play_bgm(fes_console_t* console, int32_t id, bool loop) {
-    fes_audio_t* a = &console->audio;
-    const fes_sound_bank_t* bank = &a->banks[FES_SOUND_BGM];
+fes_status_t fes_audio_play_bgm(fes_audio_t* audio, int32_t id, bool loop) {
+    const fes_sound_bank_t* bank = &audio->banks[FES_SOUND_BGM];
     if (id < 0 || (uint32_t)id >= bank->count) {
         return FES_ERR_OUT_OF_RANGE;
     }
-    const uint32_t mask = fes_player_start(&a->bgm, bank, (uint32_t)id, ++a->next_serial);
-    a->bgm.loop = loop;
-    a->bgm_paused = false;
-    fes_reclaim(a, mask);
+    const uint32_t mask = fes_player_start(&audio->bgm, bank, (uint32_t)id, ++audio->next_serial);
+    audio->bgm.loop = loop;
+    audio->bgm_paused = false;
+    fes_reclaim(audio, mask);
     return FES_OK;
 }
 
-void fes_audio_stop_bgm(fes_console_t* console) {
-    console->audio.bgm.active = false;
-    console->audio.bgm_paused = false;
+void fes_audio_stop_bgm(fes_audio_t* audio) {
+    audio->bgm.active = false;
+    audio->bgm_paused = false;
 }
 
-void fes_audio_pause_bgm(fes_console_t* console, bool paused) {
-    console->audio.bgm_paused = paused && console->audio.bgm.active;
+void fes_audio_pause_bgm(fes_audio_t* audio, bool paused) {
+    audio->bgm_paused = paused && audio->bgm.active;
 }
 
 /* ---- Life cycle and state ---- */
 
-void fes_audio_reset(fes_console_t* console) {
-    memset(&console->audio, 0, sizeof(console->audio));
+void fes_audio_reset(fes_audio_t* audio) {
+    mojo8_context_t* mojo = audio->mojo;
+    memset(audio, 0, sizeof(*audio));
+    audio->mojo = mojo;
 }
 
 static void fes_put_stream(fes_writer_t* w, const fes_stream_t* s) {
