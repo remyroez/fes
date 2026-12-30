@@ -54,3 +54,7 @@ if(FES_WASM_TOOLCHAIN_FOUND)
   add_test(NAME fes_cart_nes_suite COMMAND fes_test_nes_suite "${fes_nes_suite}")
   set_tests_properties(fes_cart_nes_suite PROPERTIES TIMEOUT 300)
 endif()
+
+if(FES_BUILD_SDL3_HOST)
+  add_subdirectory(hosts)
+endif()

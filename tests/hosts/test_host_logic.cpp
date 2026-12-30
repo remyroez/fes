@@ -1,0 +1,328 @@
+// The small parts without files or windows: timing, input, settings, command line, PPU views.
+
+#include "host_test.hpp"
+
+#include "cli.hpp"
+#include "config_file.hpp"
+#include "frame_clock.hpp"
+#include "input.hpp"
+#include "ppu_view.hpp"
+#include "settings.hpp"
+
+#include <algorithm>
+#include <initializer_list>
+#include <vector>
+
+using namespace fes::host;
+
+namespace {
+
+/* ---- Frame clock ---- */
+
+void test_clock_rate() {
+    // One minute on displays of various speeds.
+    for (const int hertz : {30, 50, 59, 60, 61, 75, 120, 144, 240}) {
+        FrameClock clock;
+        const auto period = static_cast<std::uint64_t>(1'000'000'000 / hertz);
+        int steps = 0;
+        int most = 0;
+        for (int i = 0; i < 60 * hertz; ++i) {
+            const int now = clock.advance(period);
+            steps += now;
+            most = std::max(most, now);
+        }
+        CHECK(steps >= 3598 && steps <= 3601);
+        CHECK(most <= 2);
+    }
+}
+
+void test_clock_jitter() {
+    // Refreshes that wobble around 1/60 s still show one new frame each.
+    FrameClock clock;
+    std::uint32_t seed = 7;
+    std::int64_t last_error = 0;
+    for (int i = 0; i < 10000; ++i) {
+        const auto error = static_cast<std::int64_t>(test_random(&seed) % 2'000'000U) - 1'000'000;
+        const std::int64_t elapsed = 16'666'667 + error - last_error;
+        last_error = error;
+        CHECK_INT(clock.advance(static_cast<std::uint64_t>(elapsed)), 1);
+    }
+}
+
+void test_clock_hiccup() {
+    FrameClock clock;
+    CHECK_INT(clock.advance(UINT64_MAX), FrameClock::kMaxSteps);
+    int steps = 0;
+    for (int i = 0; i < 60; ++i) {
+        steps += clock.advance(16'666'667);
+    }
+    CHECK(steps <= 62); // It does not try to catch up.
+    clock.reset();
+    CHECK_INT(clock.advance(0), 0);
+}
+
+/* ---- Input ---- */
+
+SDL_Event key_event(SDL_Scancode key, bool down) {
+    SDL_Event event{};
+    event.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+    event.key.scancode = key;
+    event.key.down = down;
+    return event;
+}
+
+void test_input_keys() {
+    Input input;
+    input.handle_event(key_event(SDL_SCANCODE_X, true));
+    input.handle_event(key_event(SDL_SCANCODE_W, true));
+    input.handle_event(key_event(SDL_SCANCODE_N, true));
+    CHECK_INT(input.poll(true)[0], FES_BTN_A | FES_BTN_UP);
+    CHECK_INT(input.poll(true)[1], FES_BTN_B);
+    CHECK_INT(input.poll(false)[0], 0);
+    input.handle_event(key_event(SDL_SCANCODE_X, false));
+    CHECK_INT(input.poll(true)[0], FES_BTN_UP);
+
+    // A tap between two frames is not lost, but lasts for one frame only.
+    input.handle_event(key_event(SDL_SCANCODE_Z, true));
+    input.handle_event(key_event(SDL_SCANCODE_Z, false));
+    CHECK_INT(input.poll(true)[0], FES_BTN_B | FES_BTN_UP);
+    CHECK_INT(input.poll(true)[0], FES_BTN_UP);
+
+    SDL_Event lost{};
+    lost.type = SDL_EVENT_WINDOW_FOCUS_LOST;
+    input.handle_event(lost);
+    CHECK_INT(input.poll(true)[0], 0);
+    CHECK(input.gamepad_name(0) == nullptr);
+}
+
+void test_input_opposites() {
+    CHECK_INT(without_opposites(FES_BTN_UP | FES_BTN_DOWN | FES_BTN_A), FES_BTN_A);
+    CHECK_INT(without_opposites(0xFF), 0x0F);
+    CHECK_INT(without_opposites(FES_BTN_UP | FES_BTN_LEFT), FES_BTN_UP | FES_BTN_LEFT);
+}
+
+void test_default_keys() {
+    const KeyBindings keys = KeyBindings::defaults();
+    // The keys of the specification, in the order of kButtonNames.
+    constexpr std::array<SDL_Scancode, kButtonCount> kArrows = {
+        SDL_SCANCODE_X, SDL_SCANCODE_Z, SDL_SCANCODE_RSHIFT, SDL_SCANCODE_RETURN,
+        SDL_SCANCODE_UP, SDL_SCANCODE_DOWN, SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT,
+    };
+    for (std::size_t i = 0; i < kButtonCount; ++i) {
+        CHECK(keys.keys[0][i][0] == kArrows[i]);
+    }
+    for (const SDL_Scancode hotkey :
+         {SDL_SCANCODE_F5, SDL_SCANCODE_F7, SDL_SCANCODE_F10, SDL_SCANCODE_SPACE, SDL_SCANCODE_P}) {
+        CHECK(!keys.uses(hotkey));
+    }
+}
+
+/* ---- Settings ---- */
+
+void test_settings() {
+    Settings settings;
+    settings.display = {PixelAspect::ntsc, true, false};
+    settings.volume = 35;
+    settings.muted = true;
+    settings.show_apu = true;
+    settings.bindings.assign(1, 3, 1, SDL_SCANCODE_F12);
+    settings.bindings.assign(0, 0, 0, SDL_SCANCODE_Z); // Taken from B.
+    CHECK(settings.bindings.keys[0][1][0] == SDL_SCANCODE_UNKNOWN);
+
+    const std::string text = settings.serialize();
+    const Settings copy = Settings::parse(text);
+    CHECK(copy.serialize() == text);
+    CHECK(copy.display.aspect == PixelAspect::ntsc);
+    CHECK(copy.display.crop_overscan && !copy.display.integer_scale);
+    CHECK_INT(copy.volume, 35);
+    CHECK(copy.muted && copy.show_apu && !copy.show_ppu);
+    CHECK(copy.bindings == settings.bindings);
+
+    const std::string defaults = Settings().serialize();
+    CHECK(Settings::parse("").serialize() == defaults);
+    CHECK(
+        Settings::parse("nonsense\n=\nmuted\nmuted=\nvolume=x\nvolume=1e9\naspect=7\n"
+                        "key.1.A.0=-1\nkey.1.A.0=99999\nkey.9.A.0=4\n\xFF\x00=1")
+            .serialize() == defaults
+    );
+    CHECK_INT(Settings::parse("volume=900\r\n").volume, 100);
+    CHECK_INT(Settings::parse("volume=-3").volume, 0);
+}
+
+/* ---- Configuration files ---- */
+
+void test_config_file() {
+    constexpr std::uint64_t kSecond = 1'000'000'000;
+    fes::host::test::MemoryStorage storage;
+    ConfigFile file(storage, "x.ini");
+    CHECK(file.load().empty());
+    file.store("a", 0);
+    file.store("a", kSecond);
+    CHECK_INT(storage.config_attempts, 1); // Only changes.
+    CHECK((storage.configs["x.ini"] == Bytes{'a'}));
+
+    // A full disk: neither an attempt per second nor giving up.
+    storage.fail_stores = true;
+    for (std::uint64_t i = 0; i < 60; ++i) {
+        file.store("b", i * kSecond);
+    }
+    CHECK_INT(storage.config_attempts, 3);
+    storage.fail_stores = false;
+    file.store("b", 100 * kSecond);
+    CHECK((storage.configs["x.ini"] == Bytes{'b'}));
+
+    storage.out_of_memory = true;
+    file.store("c", 101 * kSecond);
+    file.store_now("c");
+    CHECK_INT(storage.config_attempts, 6);
+    storage.out_of_memory = false;
+    file.store("c", 102 * kSecond); // Too early.
+    CHECK((storage.configs["x.ini"] == Bytes{'b'}));
+    file.store_now("c"); // The end of the program does not wait.
+    CHECK((storage.configs["x.ini"] == Bytes{'c'}));
+    CHECK(ConfigFile(storage, "x.ini").load() == "c");
+    storage.out_of_memory = true;
+    CHECK(ConfigFile(storage, "x.ini").load().empty());
+}
+
+/* ---- Command line ---- */
+
+CliOptions parse(std::initializer_list<const char*> args) {
+    return parse_command_line(std::span(args.begin(), args.size()));
+}
+
+void test_command_line() {
+    const CliOptions none = parse({});
+    CHECK(none.error.empty() && !none.cartridge && !none.data_dir && !none.dev_mode && !none.help);
+
+    const CliOptions all = parse({"game.fes", "--data-dir", "/tmp/x y", "--dev"});
+    CHECK(all.error.empty() && all.dev_mode);
+    CHECK(all.cartridge == "game.fes");
+    CHECK(all.data_dir == "/tmp/x y");
+
+    CHECK(parse({"--data-dir=here", "a.wasm"}).data_dir == "here");
+    CHECK(parse({"--", "--dev"}).cartridge == "--dev");
+    CHECK(parse({"--help"}).help);
+
+    CHECK(!parse({"--data-dir"}).error.empty());
+    CHECK(!parse({"--data-dir="}).error.empty());
+    CHECK(!parse({"--unknown"}).error.empty());
+    CHECK(!parse({"a.fes", "b.fes"}).error.empty());
+    CHECK(!parse({""}).error.empty());
+}
+
+/* ---- PPU views ---- */
+
+void test_visible_rects() {
+    using Rects = std::vector<NametableRect>;
+    CHECK((visible_nametable_rects(FES_MIRROR_VERTICAL, 0, 0) == Rects{{0, 0, 0, 256, 240}}));
+    CHECK((visible_nametable_rects(FES_MIRROR_VERTICAL, 256, 0) == Rects{{1, 0, 0, 256, 240}}));
+    CHECK((visible_nametable_rects(FES_MIRROR_HORIZONTAL, 256, 0) == Rects{{0, 0, 0, 256, 240}}));
+    CHECK((
+        visible_nametable_rects(FES_MIRROR_VERTICAL, 100, 0) ==
+        Rects{{0, 100, 0, 156, 240}, {1, 0, 0, 100, 240}}
+    ));
+    CHECK((
+        visible_nametable_rects(FES_MIRROR_HORIZONTAL, 0, 479) ==
+        Rects{{1, 0, 239, 256, 1}, {0, 0, 0, 256, 239}}
+    ));
+}
+
+// Puts the visible parts of the nametable views together and compares them with the real picture.
+void test_nametable_views() {
+    struct Case {
+        std::uint8_t mirroring;
+        int x;
+        int y;
+    };
+    for (const auto& [mirroring, x, y] : {
+             Case{FES_MIRROR_HORIZONTAL, 0, 0},
+             Case{FES_MIRROR_HORIZONTAL, 300, 101},
+             Case{FES_MIRROR_VERTICAL, 300, 101},
+             Case{FES_MIRROR_VERTICAL, 511, 479},
+             Case{FES_MIRROR_SINGLE, 77, 333},
+         }) {
+        fes_console_t* console = console_new(false);
+        bytes_t cart = background_cart(mirroring, x, y);
+        REQUIRE(fes_load_cartridge(console, cart.data, cart.size) == FES_OK);
+        bytes_free(&cart);
+        console_step(console, 2U);
+
+        fes_debug_video_t video{};
+        REQUIRE(fes_debug_get_video(console, &video));
+        PatternPixels pattern{};
+        REQUIRE(fes_debug_get_pattern_table(console, video.bg_table, pattern.data()));
+        std::array<std::vector<std::uint8_t>, FES_NAMETABLE_COUNT> tables;
+        for (std::size_t i = 0; i < tables.size(); ++i) {
+            tables[i].resize(kScreenRgbaBytes);
+            draw_nametable(
+                video, i, pattern, std::span<std::uint8_t, kScreenRgbaBytes>(tables[i])
+            );
+        }
+
+        std::vector<std::uint8_t> view(kScreenRgbaBytes);
+        const auto offset = [](int column, int row) {
+            return (static_cast<std::size_t>(row) * FES_SCREEN_WIDTH +
+                    static_cast<std::size_t>(column)) *
+                   4U;
+        };
+        int to_x = 0;
+        int to_y = 0;
+        for (const NametableRect& rect :
+             visible_nametable_rects(video.mirroring, video.scroll_x, video.scroll_y)) {
+            const auto& table = tables[static_cast<std::size_t>(rect.table)];
+            for (int row = 0; row < rect.height; ++row) {
+                std::copy_n(
+                    &table[offset(rect.x, rect.y + row)], static_cast<std::size_t>(rect.width) * 4U,
+                    &view[offset(to_x, to_y + row)]
+                );
+            }
+            to_x += rect.width;
+            if (to_x == static_cast<int>(FES_SCREEN_WIDTH)) {
+                to_x = 0;
+                to_y += rect.height;
+            }
+        }
+        std::vector<std::uint8_t> picture(kScreenRgbaBytes);
+        REQUIRE(
+            fes_convert_rgba8888(console, picture.data(), std::size_t{FES_SCREEN_WIDTH} * 4U) ==
+            FES_OK
+        );
+        CHECK(view == picture);
+        fes_destroy(console);
+    }
+}
+
+void test_pattern_view() {
+    PatternPixels pattern{};
+    pattern[17U * FES_TILE_PIXELS + 3U * 8U + 5U] = 2; // Tile 17 is in column 1 of row 1.
+    std::vector<std::uint8_t> rgba(kPatternRgbaBytes);
+    draw_pattern_table(
+        pattern, {0x0F, 1, 0x30, 3}, std::span<std::uint8_t, kPatternRgbaBytes>(rgba)
+    );
+    const std::size_t at = ((8U + 3U) * kPatternTableSize + 8U + 5U) * 4U;
+    for (std::size_t pixel = 0; pixel < rgba.size(); pixel += 4U) {
+        const std::uint32_t expected = fes_palette_rgb888[pixel == at ? 0x30 : 0x0F];
+        CHECK_INT(rgba[pixel], (expected >> 16U) & 0xFFU);
+        CHECK_INT(rgba[pixel + 2U], expected & 0xFFU);
+        CHECK_INT(rgba[pixel + 3U], 0xFF);
+    }
+}
+
+} // namespace
+
+int main() {
+    RUN(test_clock_rate);
+    RUN(test_clock_jitter);
+    RUN(test_clock_hiccup);
+    RUN(test_input_keys);
+    RUN(test_input_opposites);
+    RUN(test_default_keys);
+    RUN(test_settings);
+    RUN(test_config_file);
+    RUN(test_command_line);
+    RUN(test_visible_rects);
+    RUN(test_nametable_views);
+    RUN(test_pattern_view);
+    return test_finish();
+}

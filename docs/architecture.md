@@ -112,15 +112,27 @@ fes/
 │       └── internal.h            # コア内部構造体定義
 ├── cmake/                        # 警告設定 (FesWarnings)・カートリッジビルド (FesCart)
 ├── hosts/                        # C++20 ホスト群
+│   ├── imgui/                    # Dear ImGui (docking) の取得とビルド (CMake のみ)
 │   ├── common/                   # SDL3 / Emscripten 共通 C++20 + ImGui 層
-│   │   ├── app_shell.{hpp,cpp}   # メインメニュー・状態遷移・入力マッピング
+│   │   ├── session.{hpp,cpp}     # コンソール所有・読込・SRAM・ステート (UI 非依存)
+│   │   ├── app_shell.{hpp,cpp}   # メニュー・画面・ホットキー・ダイアログ・フレーム駆動
 │   │   ├── debug_ui.{hpp,cpp}    # PPU/APU/OAM/ステート/ログ ImGui ウィンドウ
-│   │   ├── asset_io.{hpp,cpp}    # アセット JSON <-> バイナリ <-> ソース配列変換
+│   │   ├── ppu_view.{hpp,cpp}    # パターン/ネームテーブルの RGBA 描画・スクロール矩形 (純粋関数)
+│   │   ├── display_layout.{hpp,cpp} # 画面の拡大率・アスペクト比・クロップ計算 (純粋関数)
+│   │   ├── frame_clock.hpp       # 表示周期 -> 60 Hz フレーム数の変換
+│   │   ├── audio_output.{hpp,cpp} # SDL3 オーディオストリームとキュー制御
+│   │   ├── input.{hpp,cpp}       # キーボード・ゲームパッド -> 2P 分のボタン
+│   │   ├── settings.{hpp,cpp}    # 設定項目と settings.ini 形式の相互変換
+│   │   ├── config_file.{hpp,cpp} # 設定ファイルの保存 (差分時のみ・失敗時は間隔を空けて再試行)
+│   │   ├── texture.hpp           # RGBA ストリーミングテクスチャ
+│   │   ├── file_io.{hpp,cpp}     # ファイル読込・アトミック書込
+│   │   ├── asset_io.{hpp,cpp}    # (M4) アセット JSON <-> バイナリ <-> ソース配列変換
 │   │   └── storage.hpp           # 永続ストレージ抽象 (FS / IndexedDB)
 │   ├── sdl3/                     # スタンドアローンデスクトップホスト
-│   │   ├── main.cpp
+│   │   ├── main.cpp              # ウィンドウ・メインループ・ネイティブダイアログ
+│   │   ├── cli.{hpp,cpp}         # コマンドライン引数
 │   │   ├── fs_storage.{hpp,cpp}
-│   │   └── editors/              # 5種内蔵エディタ (Palette/CHR/Map/SFX/BGM)
+│   │   └── editors/              # (M4) 5種内蔵エディタ (Palette/CHR/Map/SFX/BGM)
 │   ├── web/                      # Emscripten ブラウザホスト
 │   │   ├── main.cpp
 │   │   ├── idb_storage.{hpp,cpp}
@@ -234,20 +246,54 @@ typedef struct fes_config {
 
 スタンドアローン（SDL3）とブラウザ（Emscripten）は「内蔵エディタの有無」と「ファイル／ストレージ経路」以外はほぼ同一挙動とするため、以下を C++20 で完全共有する：
 
-* **エミュレーションループ**: 固定 60 Hz アキュムレータ + SDL3 オーディオストリーム同期（一時停止・コマ送り・リセット・開発モード切替対応）。
+* **エミュレーションループ**: 固定 60 Hz アキュムレータ（`frame_clock.hpp`）+ SDL3 オーディオストリーム（一時停止・コマ送り・リセット・開発モード切替対応）。
+  * 約 60 Hz のディスプレイで周期の揺らぎにより 0 コマと 2 コマが交互に出ないよう、各表示周期の最初の 1 コマだけ 1/4 フレーム早い実行を許す。処理落ち時は最大 4 コマで打ち切り、追いかけない。
+  * 音声キューは 50 ms を目標に再生速度を ±0.5 % 以内で補正し、8 フレーム分を超えたら追加を見送る。ポーズ・リセット・ステートロード・カートリッジ交換時はキューを破棄する。
+* **コマンドキュー**: メニューとホットキーは読込・リセット・ステート操作などを直接実行せず、キューへ積む。`AppShell::update()` が ImGui フレームの外、かつ `libfes` のコールバックの外でまとめて実行する。終了が決まったとき、または保存失敗の確認待ちになったときは、残りのコマンドを破棄する。
+* **例外**: `Session` とファイル入出力は、メモリ不足を含む例外を操作ごとの失敗へ変換する。`AppShell` もコマンド単位で捕捉し、エラー表示にとどめて実行を続ける。正常終了を経ずに破棄された場合は、デストラクタが SRAM の保存を最後に一度試みる。
+* **レイアウト**: `DockSpace` の中央に `Screen` ウィンドウを置き、デバッグウィンドウの既定位置を右（PPU / APU / VM）と下（ログ）に予約する。閉じている間は場所を取らない。配置は `imgui.ini` に、その他の設定（表示・音量・キー割当・ウィンドウ開閉）は `settings.ini` に保存する。どちらも `Storage` 経由でアトミックに置き換え（ImGui 自身のファイル書き込みは使わない）、失敗したら 30 秒空けて再試行し、終了時にもう一度試す。M4 のエディタも同じ `DockSpace` へ追加する。
+* **画面**: `display_layout` が物理ピクセル単位で矩形を決める。既定は 256×240・1:1・整数倍。8:7 ピクセル比、上下 8 px クロップ、整数倍 OFF を選べる。拡大率が整数でない場合は `SDL_SCALEMODE_PIXELART`（SDL 3.4 以降）で描く。
+  * ImGui の座標はポイント単位なので、描画前に `SDL_SetRenderScale()` へ `DisplayFramebufferScale` を渡す（Retina 等の高密度ディスプレイ対応）。
+  * `SDL_EVENT_RENDER_DEVICE_RESET` / `SDL_EVENT_RENDER_TARGETS_RESET` では、画面・デバッガ・ImGui の全テクスチャを作り直す。更新に失敗したテクスチャは描かず、次の更新で作り直す。
 * **ImGui 基本メニュー**: カートリッジ読み込み、リセット、ステートスロット 0〜9 保存／読込、音声ミュート／音量、入力コンフィグ、表示スケール（整数倍スケーリング対応）、開発モード切替。
-* **確認ダイアログ**: `on_save_resize_request` 発生時に ImGui モーダルダイアログを表示してユーザーへ許可／拒否を問い合わせる（同期またはポーズ待機で安全に処理）。
+* **確認ダイアログ**: `on_save_resize_request` は、ホストが渡す同期関数 `SaveResizePrompt` へ転送する。
+  * コールバックは WASM の `fes_save_write()` 実行中に呼ばれ、中断・再開できない。ここで ImGui モーダルを出すには描画ループの入れ子が必要になり、再入の危険があるうえブラウザでは成立しない。そのため **ImGui ではなく、ブロックするネイティブダイアログ**を使う。
+  * SDL3 ホストは `SDL_ShowMessageBox` を使う。Enter と Escape はどちらも「拒否」とし、ゲーム操作の誤入力で許可されないようにする。表示できない場合も拒否する。ブラウザ版は `window.confirm()` 等の同期ダイアログを渡す想定。
+  * カートリッジ名は制御文字を除いて表示し、コールバック内ではコンソールに触れない。C++ 例外は C のコアへ伝播させず、拒否として扱う。
+  * ダイアログ表示中のキー解放イベントは届かないため、起動・リセット・コマ送り・通常実行のどの経路でも、閉じた後に入力状態を消去する。
+* **SRAM の永続化**: カートリッジの起動前に `fes_load_cartridge_with_save()` で渡す（`fes_save_import()` では `fes_init()` に間に合わない）。書き込みは変更がある場合だけで、`fes_save_commit` 要求時（最短 1 秒間隔。起動・リセット中の要求も含め、一時停止中でも回収する）、カートリッジ交換・取り外し・終了時に行う。
+  * 保存できないときは交換・終了を中止し、「再試行 / 破棄 / キャンセル」を確認する。既存の SRAM が読めないときは、空データで上書きしないようロードを拒否する。
+* **ステートスロットの画面**: `libfes` のステートは画面を含まないため、スロットファイルの末尾に `FESPIC01`（8 バイト）と 256×240 のパレット番号（61,440 バイト）を付け、一時停止中のロードでも保存時の画面を表示する。`fes_state_load()` は余分な末尾を無視する。この付加データがないファイルもロードでき、次のフレームまで黒画面になる。
+* **カートリッジのサイズ**: 上限を設けない（`spec.md` §3.4）。巨大な無関係のファイルをメモリへ読まないよう、先頭のマジックだけを先に検査する。
 * **デバッグウィンドウ群**:
   * PPU インスペクタ（パターンテーブル 0/1 テクスチャ、ネームテーブル 2 画面＋スクロール枠、64色＆サブパレット、OAM 64 エントリ表）
   * APU インスペクタ（5 チャンネル状態、Direct/SFX/BGM 所有表示、オシロスコープ波形表示）
   * VM / ステートインスペクタ（WASM メモリ使用ページ数、フレーム数、セーブステートサイズ、SRAM 使用量、デバッグログコンソール）
 
-### 4.2 ターゲット別差分
+### 4.2 スタンドアローン版のファイル配置
+
+既定は `SDL_GetPrefPath("fes", "fes")`、`--data-dir <dir>` で変更できる。書き込みは一時ファイルを同期してからリネームする。
+
+```text
+<data-dir>/
+├── imgui.ini / settings.ini
+└── carts/<識別キー>/
+    ├── save.srm
+    └── slot0.state 〜 slot9.state
+```
+
+識別キー（`fes_cart_info_t::key`）はカートリッジ由来なので信用しない。英小文字・数字・`-`・`_`・途中の `.` 以外は `%XX` へ変換し、パストラバーサルと、大文字小文字を区別しないファイルシステムでの衝突、Windows の予約名を防ぐ。
+
+読み書きの前に実パス（シンボリックリンク解決後）を求め、データディレクトリの実パスの外へ出る場合は拒否する。データディレクトリ自体がリンクであることは許す。
+
+`fes-pack` の出力も、同じディレクトリの一時ファイルへ書き終えてからリネームする。入力（`--cover` を含む）と同じファイルへの出力は、別名やリンク経由でも拒否する。`embed --name` は、出力言語の予約語・処理系の予約識別子・標準ヘッダの定義名を拒否する。
+
+### 4.3 ターゲット別差分
 
 | ターゲット | レンダリング / 音声 | ストレージ | 固有機能 |
 | :--- | :--- | :--- | :--- |
-| **`hosts/sdl3`** | SDL3 + ImGui (SDL_Renderer3 / GPU) | ローカル FS（OS 標準データディレクトリ） | 5 種内蔵エディタ、JSON/バイナリ/ソース配列エクスポート、`.fes.png` パッケージング |
-| **`hosts/web`** | Emscripten + SDL3 + WebGL2 + ImGui | IndexedDB（Emscripten IDBFS / JS 連携） | ファイルピッカー・D&D 読込、エディタ除外 |
+| **`hosts/sdl3`** | SDL3 + ImGui (`imgui_impl_sdl3` + `imgui_impl_sdlrenderer3`) | ローカル FS（OS 標準データディレクトリ） | 5 種内蔵エディタ、JSON/バイナリ/ソース配列エクスポート、`.fes.png` パッケージング |
+| **`hosts/web`** | Emscripten + SDL3 + ImGui（`hosts/sdl3` と同じ `SDL_Renderer` バックエンド） | IndexedDB（Emscripten IDBFS / JS 連携） | ファイルピッカー・D&D 読込、エディタ除外 |
 | **`hosts/libretro`** | RetroArch (`RETRO_PIXEL_FORMAT_XRGB8888`, `audio_batch_cb`) | RetroArch 管理 SRAM / ステート | ImGui 不使用、`libfes` 静的リンクのみ |
 
 ---
@@ -261,8 +307,10 @@ typedef struct fes_config {
 * **外部 C/C++ 依存の解決（CMake）**:
   * `mojo8`: 現行の 3 段階解決（`FES_MOJO8_SOURCE_DIR` → `find_package(mojo8)` → `FetchContent`）を維持。
   * `WAMR`: コミットハッシュ固定の `FetchContent`（オフライン／Nix 化を見据え `FES_WAMR_SOURCE_DIR` 上書きオプションも併設）。
-  * `Dear ImGui`: リリースタグ固定の `FetchContent`（`FES_BUILD_SDL3_HOST` / `FES_BUILD_WEB_HOST` 有効時のみ取得。`libretro` やコア単体テスト時は不要）。
+  * `Dear ImGui`: `docking` ブランチの **v1.93.1-docking**（コミット `144727fad6ded3055d388dadc4072c9c25ee1891`）に固定した `FetchContent`。`FES_IMGUI_SOURCE_DIR` でローカルソースへ差し替えられる。`FES_BUILD_SDL3_HOST`（既定 ON）/ 将来の `FES_BUILD_WEB_HOST` が有効なときだけ取得する。レイアウト初期化に内部 API の `DockBuilder`（`imgui_internal.h`）を使うため、更新時は `app_shell.cpp` を再確認する。
+  * `SDL3`: `find_package(SDL3 CONFIG REQUIRED)`。SDL3 がない環境でコアだけをビルドするには `-DFES_BUILD_SDL3_HOST=OFF` を指定する。
   * JSON パーサ（ホスト層のみ）: C++20 ホスト側のアセット JSON 読込に軽量ヘッダオンリーライブラリ（例: `nlohmann/json`）または小規模専用パーサを採用（C11 コア内 `fes.meta` 抽出は外部依存なしの最小 JSON スキャナで実装し、`libfes` を極小に保つ）。
+* **ホストのテスト（`tests/hosts`）**: ウィンドウを開かずに `ctest` で実行する。純粋ロジック・ファイル保存・`Session` の単体テストに加え、`fes_test_app_shell` が SDL の dummy ドライバとソフトウェアレンダラで UI 全体を動かす。引数にカートリッジと出力先を渡すと各画面を BMP に保存する。
 * **警告・サニタイザ規律**:
   * C11 コアは `-std=c11 -Wall -Wextra -Wpedantic -Wshadow -Wconversion` + `debug`/`sanitize` プリセットで `-Werror`。
   * C++20 ホストは `-std=c++20 -Wall -Wextra -Wpedantic`。

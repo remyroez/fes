@@ -8,6 +8,8 @@ project(
 )
 
 option(FES_BUILD_TESTS "Build FES unit and integration tests" ${PROJECT_IS_TOP_LEVEL})
+option(FES_BUILD_SDL3_HOST "Build the standalone SDL3 + ImGui host" ON)
+option(FES_BUILD_TOOLS "Build FES CLI tools (fes-pack)" ON)
 option(FES_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(
   FES_MOJO8_ALLOW_FETCHCONTENT
@@ -54,6 +56,27 @@ set(
 )
 option(FES_WAMR_FAST_INTERP "Use WAMR's fast interpreter instead of the classic one" ON)
 
+# Dear ImGui (docking branch) is resolved in hosts/imgui/CMakeLists.txt, only when a host needs it.
+# The commit below is v1.93.1-docking.
+set(
+  FES_IMGUI_SOURCE_DIR
+  ""
+  CACHE PATH
+  "Optional local path to a Dear ImGui (docking) source tree (overrides FetchContent)"
+)
+set(
+  FES_IMGUI_GIT_REPOSITORY
+  "https://github.com/ocornut/imgui.git"
+  CACHE STRING
+  "Git repository URL for Dear ImGui FetchContent"
+)
+set(
+  FES_IMGUI_GIT_TAG
+  "144727fad6ded3055d388dadc4072c9c25ee1891"
+  CACHE STRING
+  "Pinned Git commit or tag of Dear ImGui's docking branch for FetchContent"
+)
+
 if(PROJECT_IS_TOP_LEVEL)
   set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 endif()
@@ -88,8 +111,16 @@ endif()
 
 add_subdirectory(core)
 
+if(FES_BUILD_SDL3_HOST)
+  add_subdirectory(hosts)
+endif()
+
 if(FES_BUILD_TESTS)
   include(CTest)
   include(FesCart)
   add_subdirectory(tests)
+endif()
+
+if(FES_BUILD_TOOLS)
+  add_subdirectory(tools/fes-pack)
 endif()

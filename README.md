@@ -31,12 +31,18 @@ ctest --preset debug
 
 ### Nix を使わない場合（CMake `FetchContent` フォールバック）
 
-C11 / C++20 コンパイラ、CMake 3.21+、Ninja（任意）が揃っていれば、`find_package(mojo8)` が見つからない場合に自動的にピン留め済みコミットから MOJO-8 を取得します。
+C11 / C++20 コンパイラ、CMake 3.21+、Ninja（任意）、SDL3 が揃っていれば、`find_package(mojo8)` が見つからない場合に自動的にピン留め済みコミットから MOJO-8・WAMR・Dear ImGui を取得します。SDL3 を導入せずコアとテスト・CLI のみビルドする場合は `-DFES_BUILD_SDL3_HOST=OFF` を指定してください。
 
 ```bash
 cmake --preset debug
 cmake --build --preset debug
 ctest --preset debug
+
+# スタンドアローンホストでテストカートリッジを起動
+./build/debug/hosts/sdl3/fes ./build/debug/tests/nes_suite.fes
+
+# .fes.png カートリッジパッケージング CLI
+./build/debug/tools/fes-pack/fes-pack --help
 ```
 
 ### ローカルの `mojo-8` ツリーで実地試験する場合
@@ -52,7 +58,9 @@ ctest --preset debug
 ## ドキュメント
 
 * [`AGENTS.md`](./AGENTS.md) — 開発体制（Orca オーケストレーション役割分担・モデル切替基準）と作業ルール
-* [`docs/concept.md`](./docs/concept.md) — 初期コンセプト・ハードウェア仕様・Phase 1 検討論点
+* [`docs/spec.md`](./docs/spec.md) — 確定仕様書（ハードウェア制約・WASM ランタイム ABI・カートリッジ形式・ホスト仕様）
+* [`docs/architecture.md`](./docs/architecture.md) — アーキテクチャ・モジュール境界設計
+* [`docs/concept.md`](./docs/concept.md) — 初期コンセプト・ハードウェア仕様・Phase 1 確定論点
 * [`docs/mojo8-integration.md`](./docs/mojo8-integration.md) — MOJO-8 組み込み方針・実地試験チェックリスト・フィードバック記録
 
 ## ライセンス
