@@ -40,6 +40,18 @@
         "FES_BUILD_TESTS": "ON",
         "FES_WARNINGS_AS_ERRORS": "ON"
       }
+    },
+    {
+      "name": "web",
+      "displayName": "Browser host, Release (Emscripten, Ninja)",
+      "description": "Run this in nix develop .#web, or with emcmake.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/web",
+      "toolchainFile": "$env{FES_EMSCRIPTEN_TOOLCHAIN}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "FES_WARNINGS_AS_ERRORS": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -54,6 +66,10 @@
     {
       "name": "sanitize",
       "configurePreset": "sanitize"
+    },
+    {
+      "name": "web",
+      "configurePreset": "web"
     }
   ],
   "testPresets": [

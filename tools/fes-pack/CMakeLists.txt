@@ -5,15 +5,18 @@ target_include_directories(fes_pack_lib PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/..")
 target_link_libraries(fes_pack_lib PUBLIC fes::fes)
 fes_target_warnings(fes_pack_lib)
 
-if(NOT FES_BUILD_TOOLS)
+if(NOT FES_BUILD_TOOLS AND NOT FES_WEB_BUILDS_DEMOS)
   return()
 endif()
+
+fes_node_programs()
 
 add_executable(fes-pack main.c)
 target_link_libraries(fes-pack PRIVATE fes_pack_lib)
 fes_target_warnings(fes-pack)
 
-if(FES_BUILD_TESTS)
+# These start the CLI from a script, which cannot run what Emscripten builds.
+if(FES_BUILD_TESTS AND NOT EMSCRIPTEN)
   add_executable(fes_pack_test tests/test_pack.c)
   target_link_libraries(fes_pack_test PRIVATE fes::fes)
   fes_target_warnings(fes_pack_test)

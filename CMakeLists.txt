@@ -7,9 +7,22 @@ project(
   LANGUAGES C CXX
 )
 
-option(FES_BUILD_TESTS "Build FES unit and integration tests" ${PROJECT_IS_TOP_LEVEL})
-option(FES_BUILD_SDL3_HOST "Build the standalone SDL3 + ImGui host" ON)
-option(FES_BUILD_TOOLS "Build FES CLI tools (fes-pack)" ON)
+# Emscripten builds the browser host, and by default nothing that needs this computer's own SDL3.
+if(EMSCRIPTEN)
+  set(FES_NATIVE_DEFAULT OFF)
+  set(FES_TESTS_DEFAULT OFF)
+  set(FES_WEB_DEFAULT ON)
+else()
+  set(FES_NATIVE_DEFAULT ON)
+  set(FES_TESTS_DEFAULT ${PROJECT_IS_TOP_LEVEL})
+  set(FES_WEB_DEFAULT OFF)
+endif()
+
+option(FES_BUILD_TESTS "Build FES unit and integration tests" ${FES_TESTS_DEFAULT})
+option(FES_BUILD_SDL3_HOST "Build the standalone SDL3 + ImGui host" ${FES_NATIVE_DEFAULT})
+option(FES_BUILD_WEB_HOST "Build the Emscripten web host" ${FES_WEB_DEFAULT})
+option(FES_BUILD_LIBRETRO_CORE "Build the libretro core" ${FES_NATIVE_DEFAULT})
+option(FES_BUILD_TOOLS "Build FES CLI tools (fes-pack)" ${FES_NATIVE_DEFAULT})
 option(FES_BUILD_EXAMPLES "Build FES example cartridges" ${PROJECT_IS_TOP_LEVEL})
 option(FES_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(
@@ -78,11 +91,46 @@ set(
   "Pinned Git commit or tag of Dear ImGui's docking branch for FetchContent"
 )
 
+# SDL3 for the browser host, resolved in hosts/web/sdl3.cmake. The commit below is release-3.4.22.
+# Other hosts use the installed package.
+set(
+  FES_SDL3_SOURCE_DIR
+  ""
+  CACHE PATH
+  "Optional local path to an SDL3 source tree for the web host (overrides FetchContent)"
+)
+set(
+  FES_SDL3_GIT_REPOSITORY
+  "https://github.com/libsdl-org/SDL.git"
+  CACHE STRING
+  "Git repository URL for SDL3 FetchContent"
+)
+set(
+  FES_SDL3_GIT_TAG
+  "4efb4a0d95e8187a77f2574d197e6843e483c5bf"
+  CACHE STRING
+  "Pinned Git commit or tag for SDL3 FetchContent"
+)
+set(
+  FES_WEB_DEMO_DIR
+  ""
+  CACHE PATH
+  "Optional directory with built demo cartridges for the web host, such as build/debug"
+)
+
+if(FES_BUILD_WEB_HOST AND NOT EMSCRIPTEN)
+  message(FATAL_ERROR "FES_BUILD_WEB_HOST needs Emscripten: use emcmake or the \"web\" preset")
+endif()
+if(FES_BUILD_SDL3_HOST AND EMSCRIPTEN)
+  message(FATAL_ERROR "FES_BUILD_SDL3_HOST is for desktops: use FES_BUILD_WEB_HOST with Emscripten")
+endif()
+
 if(PROJECT_IS_TOP_LEVEL)
   set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+include(FesNode)
 include(FesWarnings)
 
 # Resolve MOJO-8 in priority order:
@@ -110,9 +158,15 @@ else()
   endif()
 endif()
 
+if(EMSCRIPTEN)
+  # The hosts turn exceptions into error messages, which Emscripten does not support by default.
+  add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-fwasm-exceptions>)
+  add_link_options(-fwasm-exceptions)
+endif()
+
 add_subdirectory(core)
 
-if(FES_BUILD_SDL3_HOST)
+if(FES_BUILD_SDL3_HOST OR FES_BUILD_WEB_HOST)
   add_subdirectory(hosts)
 endif()
 
@@ -122,11 +176,27 @@ if(FES_BUILD_TESTS)
   add_subdirectory(tests)
 endif()
 
-# Its library also serves the editors of the standalone host, but nothing in hosts/common.
-if(FES_BUILD_TOOLS OR FES_BUILD_SDL3_HOST)
+# The web host builds its demo cartridges unless it gets built ones.
+set(FES_WEB_BUILDS_DEMOS OFF)
+if(FES_BUILD_WEB_HOST AND NOT FES_WEB_DEMO_DIR)
+  set(FES_WEB_BUILDS_DEMOS ON)
+endif()
+
+# Its library also serves the editors of the standalone host, but nothing in hosts/common. The web host
+# packs a demo cartridge with the program.
+if(FES_BUILD_TOOLS OR FES_BUILD_SDL3_HOST OR FES_WEB_BUILDS_DEMOS)
   add_subdirectory(tools/fes-pack)
 endif()
 
-if(FES_BUILD_EXAMPLES)
+if(FES_BUILD_EXAMPLES OR FES_WEB_BUILDS_DEMOS)
   add_subdirectory(examples/carts/super_fes_bros)
+endif()
+
+if(FES_BUILD_LIBRETRO_CORE AND NOT EMSCRIPTEN)
+  add_subdirectory(hosts/libretro)
+endif()
+
+# Last, because it includes these cartridges.
+if(FES_BUILD_WEB_HOST)
+  add_subdirectory(hosts/web)
 endif()

@@ -27,6 +27,7 @@ endif()
 add_custom_target(super_fes_bros_package ALL DEPENDS ${products})
 
 if(FES_BUILD_TESTS)
+  fes_node_programs()
   add_executable(fes_test_super_fes_bros test_super_fes_bros.c)
   target_link_libraries(fes_test_super_fes_bros PRIVATE fes_test_util)
   fes_target_warnings(fes_test_super_fes_bros)

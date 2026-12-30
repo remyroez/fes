@@ -19,7 +19,16 @@ else()
   set(WAMR_ROOT_DIR "${fes_wamr_src_SOURCE_DIR}")
 endif()
 
-if(NOT DEFINED WAMR_BUILD_PLATFORM)
+if(EMSCRIPTEN)
+  # WAMR has no Emscripten platform, but its Linux one only needs the POSIX functions that Emscripten
+  # provides. X86_32 stands for "32-bit, little-endian, and allows unaligned memory accesses", which is
+  # true for WebAssembly. No code for x86 gets in: see WAMR_BUILD_INVOKE_NATIVE_GENERAL below.
+  set(WAMR_BUILD_PLATFORM linux)
+  set(WAMR_BUILD_TARGET X86_32)
+  # Emscripten's own <stdio.h> declares the WASI types already, through <wasi/api.h>. This is the include
+  # guard of WAMR's copy, platform_wasi_types.h.
+  add_compile_definitions(_PLATFORM_WASI_TYPES_H)
+elseif(NOT DEFINED WAMR_BUILD_PLATFORM)
   string(TOLOWER "${CMAKE_SYSTEM_NAME}" WAMR_BUILD_PLATFORM)
 endif()
 

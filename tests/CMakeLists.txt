@@ -1,3 +1,5 @@
+fes_node_programs()
+
 add_executable(fes_mojo8_smoke mojo8_smoke.c)
 target_link_libraries(fes_mojo8_smoke PRIVATE mojo8::mojo8)
 target_compile_features(fes_mojo8_smoke PRIVATE c_std_11)

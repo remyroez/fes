@@ -9,6 +9,7 @@
 #include "host_test.hpp"
 
 #include "app_shell.hpp"
+#include "file_dialogs.hpp"
 #include "fs_storage.hpp"
 
 #include <SDL3/SDL.h>
@@ -46,6 +47,9 @@ struct App {
     FsStorage storage{directory.path() / "data"};
     int prompts = 0;
     int open_dialogs = 0;
+    bool dialog_stays_open = false; // Otherwise, the user cancels at once.
+    bool dialog_is_open = false;
+    std::uint64_t dialogs_shown = 0; // Those of the editors. The shell must notice its own anyway.
     std::optional<AppShell> shell;
 
     // Uses files unless there is a `replacement`.
@@ -56,7 +60,13 @@ struct App {
         shell.emplace(
             window.get(), renderer.get(), replacement_ != nullptr ? *replacement_ : storage,
             Platform{
-                .show_open_dialog = [this] { ++open_dialogs; },
+                .show_open_dialog =
+                    [this] {
+                        ++open_dialogs;
+                        dialog_is_open = dialog_stays_open;
+                    },
+                .is_native_dialog_open = [this] { return dialog_is_open; },
+                .native_dialogs_shown = [this] { return dialogs_shown; },
                 .confirm_save_resize =
                     [this](const SaveResizeRequest&) {
                         ++prompts;
@@ -316,6 +326,26 @@ void test_quit_stores_everything() {
     CHECK_INT(peek(app.console(), BOOT_SAVE_ADDRESS), counter);
 }
 
+// What the browser host does whenever its page is hidden: it may be the end, or not.
+void test_store_everything_and_go_on() {
+    MemoryStorage storage;
+    App app(&storage);
+    app.shell->open_cartridge(write_cart(app.directory.path() / "counter.fes", counter_cart(false)));
+    app.run(5);
+    CHECK_INT(storage.save_stores, 0);
+    app.shell->settings().volume = 56;
+    app.shell->store_everything();
+    CHECK_INT(storage.save_stores, 1);
+    CHECK_INT(storage.saves.at("org.fes.counter").at(0), peek(app.console(), COUNTER_ADDRESS));
+    const Bytes layout = storage.configs.at("imgui.ini");
+    CHECK(!layout.empty());
+    const std::uint64_t frames = app.frames();
+    SDL_Delay(1100); // Settings are due again.
+    app.run(3);
+    CHECK(storage.configs.at("imgui.ini") == layout);
+    CHECK(app.frames() > frames);
+}
+
 void test_quit_with_unsaved_data() {
     App app;
     app.shell->open_cartridge(
@@ -456,6 +486,153 @@ void test_keys_after_prompt() {
     }
 }
 
+// The game waits while a file dialog is open, and goes on from the same frame.
+void test_native_dialog_pauses() {
+    App app;
+    app.shell->open_cartridge(write_cart(app.directory.path() / "counter.fes", counter_cart(false)));
+    app.run(10);
+    app.key_event(SDL_SCANCODE_X, SDL_KMOD_NONE, true);
+    app.run(2);
+    CHECK(app.held() != 0);
+    const auto counter = [&app] { return peek(app.console(), COUNTER_ADDRESS); };
+
+    // Cancelled after a while. The dialog has swallowed the release of the key.
+    app.dialog_stays_open = true;
+    app.key(SDL_SCANCODE_O, SDL_KMOD_LCTRL);
+    CHECK(app.dialog_is_open);
+    const std::uint64_t frames = app.frames();
+    const int count = counter();
+    app.run(30);
+    app.key(SDL_SCANCODE_F10); // Hotkeys do not work around the dialog.
+    app.key(SDL_SCANCODE_O, SDL_KMOD_LCTRL);
+    app.run(1);
+    CHECK_INT(app.frames(), frames);
+    CHECK_INT(app.open_dialogs, 1);
+    CHECK(!app.shell->paused());
+    app.dialog_is_open = false;
+    app.shell->update(5'000'000'000); // All of that belongs to the dialog.
+    CHECK_INT(app.frames(), frames);
+    app.run(1);
+    CHECK_INT(app.frames(), frames + 1U);
+    CHECK_INT(counter(), count + 1);
+    CHECK_INT(app.held(), 0);
+    app.run(10);
+    CHECK_INT(app.frames(), frames + 11U);
+
+    // A dialog of the editors, which the shell has not opened itself, and which is answered.
+    app.dialog_is_open = true;
+    app.run(5);
+    CHECK_INT(app.frames(), frames + 11U);
+    app.dialog_is_open = false;
+    app.shell->open_cartridge(write_cart(app.directory.path() / "other.fes", backdrop_cart()));
+    app.shell->update(5'000'000'000);
+    CHECK(app.shell->session().title() == "other");
+    CHECK_INT(app.frames(), 0);
+    app.run(4); // Loading discards the time of the first one, too.
+    CHECK_INT(app.frames(), 3);
+
+    // One that blocks the program until it is closed.
+    app.key_event(SDL_SCANCODE_X, SDL_KMOD_NONE, true);
+    app.dialog_stays_open = false;
+    app.key(SDL_SCANCODE_O, SDL_KMOD_LCTRL);
+    app.shell->update(5'000'000'000);
+    CHECK_INT(app.frames(), 3);
+    app.run(1);
+    CHECK_INT(app.frames(), 4);
+    CHECK_INT(app.held(), 0);
+
+    // A paused game stays paused.
+    app.key(SDL_SCANCODE_SPACE);
+    app.key(SDL_SCANCODE_O, SDL_KMOD_LCTRL);
+    app.run(3);
+    CHECK(app.shell->paused());
+    CHECK_INT(app.frames(), 4);
+}
+
+// A dialog of the editors opens while they are drawn, and is closed before the next update.
+void test_dialog_between_updates() {
+    App app;
+    app.shell->open_cartridge(write_cart(app.directory.path() / "counter.fes", counter_cart(false)));
+    app.run(10);
+    app.key_event(SDL_SCANCODE_X, SDL_KMOD_NONE, true);
+    app.run(2);
+    CHECK(app.held() != 0);
+    const std::uint64_t frames = app.frames();
+    ++app.dialogs_shown;
+    app.shell->update(5'000'000'000);
+    CHECK_INT(app.frames(), frames); // That time belonged to the dialog.
+    app.run(1);
+    CHECK_INT(app.frames(), frames + 1U);
+    CHECK_INT(app.held(), 0); // The dialog has swallowed the release of the key.
+    app.run(5);
+    CHECK_INT(app.frames(), frames + 6U); // It is noticed only once.
+}
+
+// What was asked for just before a dialog has opened waits until it is closed.
+void test_commands_wait_for_dialog() {
+    App app;
+    app.shell->open_cartridge(write_cart(app.directory.path() / "counter.fes", counter_cart(false)));
+    app.run(10);
+    const std::uint64_t frames = app.frames();
+    app.dialog_stays_open = true;
+    app.key(SDL_SCANCODE_F10);
+    app.key(SDL_SCANCODE_O, SDL_KMOD_LCTRL);
+    CHECK(app.dialog_is_open);
+    app.run(5);
+    CHECK_INT(app.frames(), frames);
+    CHECK(!app.shell->paused());
+    app.dialog_is_open = false;
+    app.run(3);
+    CHECK_INT(app.frames(), frames + 1U); // One step, once.
+    CHECK(app.shell->paused());
+
+    // The same for a dialog of the editors, and a command that starts the cartridge again.
+    app.key(SDL_SCANCODE_R, SDL_KMOD_LCTRL);
+    ++app.dialogs_shown;
+    app.dialog_is_open = true;
+    app.run(5);
+    CHECK_INT(app.frames(), frames + 1U);
+    app.dialog_is_open = false;
+    app.run(1);
+    CHECK_INT(app.frames(), 0);
+
+    // Files that wait must not disappear, and neither must the one to reload.
+    const std::string old = app.shell->session().path();
+    const std::string other = write_cart(app.directory.path() / "other.fes", backdrop_cart());
+    CHECK(app.shell->needs_file(old) && !app.shell->needs_file(other));
+    app.dialog_is_open = true;
+    app.shell->open_cartridge(other);
+    app.run(2);
+    CHECK(app.shell->needs_file(old) && app.shell->needs_file(other));
+    app.dialog_is_open = false;
+    app.run(1);
+    CHECK(!app.shell->needs_file(old) && app.shell->needs_file(other));
+
+    // Quitting does not wait.
+    app.dialog_is_open = true;
+    app.shell->request_quit();
+    app.run(1);
+    CHECK(app.shell->should_quit());
+}
+
+// Only the failure can be tested without a user: SDL refuses the filter before it shows anything.
+void test_failed_file_dialog_is_closed() {
+    App app;
+    SdlFileDialogs dialogs(app.window.get());
+    CHECK(!dialogs.is_open());
+    for (const bool save : {false, true}) {
+        dialogs.show({
+            .save = save,
+            .filters = {{"Invalid", "not/an/extension"}},
+            .default_path = {},
+            .done = [](const std::string&) { CHECK(false); },
+        });
+        CHECK(!dialogs.is_open());
+    }
+    CHECK_INT(dialogs.shown(), 2);
+    dialogs.poll();
+}
+
 // An exception, here in the storage, neither ends the program nor loses save data.
 void test_out_of_memory() {
     MemoryStorage storage;
@@ -568,11 +745,16 @@ int main(int argc, char* argv[]) {
         RUN(test_play);
         RUN(test_hotkeys);
         RUN(test_quit_stores_everything);
+        RUN(test_store_everything_and_go_on);
         RUN(test_quit_with_unsaved_data);
         RUN(test_command_queue);
         RUN(test_paused_commit);
         RUN(test_paused_state_picture);
         RUN(test_keys_after_prompt);
+        RUN(test_native_dialog_pauses);
+        RUN(test_dialog_between_updates);
+        RUN(test_commands_wait_for_dialog);
+        RUN(test_failed_file_dialog_is_closed);
         RUN(test_out_of_memory);
         RUN(test_unloadable_file);
         RUN(test_crash_and_prompt);

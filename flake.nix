@@ -54,6 +54,47 @@
             export FES_NIX_SHELL=1
           '';
         };
+
+        # The browser host: nix develop .#web. It has neither mojo8 nor sdl3, which are built for this
+        # computer: CMake fetches their pinned sources and compiles them to WebAssembly.
+        web = pkgs.mkShellNoCC {
+          name = "fes-web-dev";
+
+          nativeBuildInputs = with pkgs; [
+            cmake
+            emscripten
+            git
+            ninja
+            nodejs
+            python3
+          ];
+
+          FES_WASM_CLANG = "${pkgs.llvmPackages.clang-unwrapped}/bin/clang";
+          FES_WASM_LD = "${pkgs.llvmPackages.lld}/bin/wasm-ld";
+
+          # Nixpkgs pairs Emscripten with a newer Binaryen than it expects. Without this, each link warns.
+          EMCC_CFLAGS = "-Wno-version-check";
+          # For the "web" preset of CMakePresets.json.
+          FES_EMSCRIPTEN_TOOLCHAIN =
+            "${pkgs.emscripten}/share/emscripten/cmake/Modules/Platform/Emscripten.cmake";
+
+          # Emscripten adds libraries to its cache, which is read-only in the Nix store. Work on a copy
+          # in the build directory, or wherever EM_CACHE already points to.
+          shellHook = ''
+            export FES_NIX_SHELL=1
+            if [ -z "''${EM_CACHE:-}" ]; then
+              fes_root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+              export EM_CACHE="$fes_root/build/emscripten-cache-${pkgs.emscripten.version}"
+              unset fes_root
+            fi
+            if [ ! -d "$EM_CACHE" ]; then
+              mkdir -p "$(dirname "$EM_CACHE")"
+              cp -R "${pkgs.emscripten}/share/emscripten/cache" "$EM_CACHE.$$"
+              chmod -R u+w "$EM_CACHE.$$"
+              mv "$EM_CACHE.$$" "$EM_CACHE"
+            fi
+          '';
+        };
       });
     };
 }

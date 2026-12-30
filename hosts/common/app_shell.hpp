@@ -26,13 +26,28 @@
 
 namespace fes::host {
 
+// A cartridge that comes with the program.
+struct BuiltInDemo {
+    std::string title;
+    std::string path;
+};
+
 // What differs between desktops and browsers.
 struct Platform {
     // Shows a file picker. The choice arrives later, through AppShell::open_cartridge().
     std::function<void()> show_open_dialog;
+    // Whether that picker, or any other native dialog that does not block, is open. The game waits
+    // until it is closed.
+    std::function<bool()> is_native_dialog_open = {};
+    // How many of them have been shown so far. This is how the shell notices those that were opened
+    // and closed again between two updates.
+    std::function<std::uint64_t()> native_dialogs_shown = {};
     SaveResizePrompt confirm_save_resize;
     // May be nullptr. Must outlive the shell.
     ShellExtension* extension = nullptr;
+    // For File > Built-in Demos, which is absent if there are none.
+    std::vector<BuiltInDemo> demos = {};
+    bool can_quit = true; // Whether there is a File > Quit.
 };
 
 /*
@@ -66,6 +81,13 @@ public:
     void open_audio();
 
     void open_cartridge(std::string path);
+    // Shows a problem of the host until the user dismisses it. The game waits.
+    void show_error(std::string message);
+    // Shows a line of text over the picture for a moment.
+    void notify(std::string message);
+    // Writes the save data and settings that have changed, for hosts that may end without notice.
+    // Problems are only logged: the usual occasions to store will try again, and report them.
+    void store_everything();
     // Stores the save data first; the user can cancel if that fails.
     void request_quit();
     [[nodiscard]] bool should_quit() const { return should_quit_; }
@@ -73,6 +95,10 @@ public:
     void handle_event(const SDL_Event& event);
     void update(std::uint64_t elapsed_ns);
     void draw();
+
+    // Whether a file may still be read: it is the one that File > Reload reads, or waits to be loaded.
+    // For hosts that keep temporary copies of cartridges.
+    [[nodiscard]] bool needs_file(const std::string& path) const;
 
     [[nodiscard]] const Session& session() const { return session_; }
     [[nodiscard]] Settings& settings() { return settings_; }
@@ -109,8 +135,12 @@ private:
     };
 
     void push(Command::Kind kind, int slot = 0);
-    // Executes the queued commands, up to one that ends the program or needs a decision.
+    // Executes the queued commands, up to one that ends the program or needs a decision. While a native
+    // dialog is open, they wait, because most of them run the cartridge.
     void execute_commands();
+    void show_open_dialog();
+    // Stops the game when a native dialog opens, and forgets keys and time when it closes.
+    void watch_native_dialogs();
     void execute(Command command);
     [[nodiscard]] SessionResult perform(Command& command);
     void finish(const Command& command, SessionResult result);
@@ -128,8 +158,7 @@ private:
     void update_window_title();
     [[nodiscard]] std::string settings_text();
     void store_settings(std::uint64_t now_ns);
-    void show_error(std::string message);
-    void notify(std::string message);
+    void update_layout();
 
     void handle_key(const SDL_KeyboardEvent& key);
     // Whether the user is typing or has to answer a question: then no shortcut works.
@@ -157,7 +186,7 @@ private:
     ConfigFile settings_file_;
     ConfigFile layout_file_; // Window positions, in ImGui's own format.
     Settings settings_;
-    std::string layout_;
+    std::string layout_; // As it was when ImGui last reported a change.
     std::uint64_t next_settings_check_ns_ = 0;
 
     ImGuiContextOwner imgui_;
@@ -181,6 +210,8 @@ private:
     bool should_quit_ = false;
     bool reset_layout_ = false;
     bool show_controls_ = false;
+    bool native_dialog_open_ = false; // As far as the last update() knows.
+    std::uint64_t native_dialogs_seen_ = 0; // Of Platform::native_dialogs_shown.
     bool prompt_shown_ = false; // A native dialog was open; see recover_from_prompt().
     bool discard_elapsed_ = false; // The time until the next update() is not the game's.
     std::optional<KeyCapture> capture_;

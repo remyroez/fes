@@ -1,7 +1,7 @@
 # FES (Fantasy Entertainment System) — アーキテクチャ設計書
 
 ステータス: 確定（M1 ベースライン）  
-最終更新: 2026-12-30
+最終更新: 2026-12-31
 
 本書は [docs/spec.md](./spec.md) を実現するためのモジュール境界、C11 コア／C++20 ホスト層の責務分離、WAMR および MOJO-8 の統合設計、ビルド・テスト戦略、ならびに実装マイルストーンを定義する。
 
@@ -112,7 +112,7 @@ fes/
 │       ├── debug.c               # インスペクタ API・ログ
 │       ├── palette_2c02.c        # 標準 NES 64色 RGB888/RGBA8888 LUT
 │       └── internal.h            # コア内部構造体定義
-├── cmake/                        # 警告設定 (FesWarnings)・カートリッジビルド (FesCart)
+├── cmake/                        # 警告設定 (FesWarnings)・カートリッジビルド (FesCart)・Node.js での実行 (FesNode)
 ├── hosts/                        # C++20 ホスト群
 │   ├── imgui/                    # Dear ImGui (docking) の取得とビルド (CMake のみ)
 │   ├── common/                   # SDL3 / Emscripten 共通 C++20 + ImGui 層
@@ -148,9 +148,11 @@ fes/
 │   │       ├── editor_ui.* / sound_ui.* / user_files.* # 共通部品
 │   │       └── {palette,chr,tilemap,sfx,bgm}_editor.*
 │   ├── web/                      # Emscripten ブラウザホスト
-│   │   ├── main.cpp
-│   │   ├── idb_storage.{hpp,cpp}
-│   │   └── shell.html
+│   │   ├── main.cpp              # キャンバス・メインループ・SRAM の確認・ページ非表示時の保存
+│   │   ├── idb_storage.{hpp,cpp} # Storage の IndexedDB 実装
+│   │   ├── page.{h,js}           # ブラウザ API の窓口 (IndexedDB・ファイル選択・確認・エラー表示)
+│   │   ├── shell.html            # ページ本体 (読込表示・D&D の案内・デモのボタン)
+│   │   └── sdl3.cmake            # SDL3 の取得とビルド
 │   └── libretro/                 # libretro コア (UI なし)
 │       └── libretro_fes.cpp
 ├── sdk/
@@ -203,7 +205,12 @@ typedef struct fes_config {
 ### 3.2 WAMR 統合とセーブステート設計（`vm_wamr.c`）
 
 * **WAMR ビルド構成**:
-  * `WAMR_BUILD_INTERP=1`（デスクトップ／libretro では `WAMR_BUILD_FAST_INTERP=1`、Emscripten ビルド時は移植性最優先の Classic Interpreter も選択可能）。
+  * `WAMR_BUILD_INTERP=1` と `WAMR_BUILD_FAST_INTERP=1`。Emscripten を含む全ターゲットで Fast Interpreter を使う。
+    * Emscripten でも Classic Interpreter を選べる（`-DFES_WAMR_FAST_INTERP=OFF`）。どちらもコアのテストに通り、ステート・映像・PCM がデスクトップ版と一致した。Fast の方がわずかに速く（約 0.38〜0.41 ms/フレーム、Classic は約 0.38〜0.42 ms。Apple Silicon の Node.js）、命令予算でトラップする位置もデスクトップ版と揃うため、Fast を既定とする。
+  * **Emscripten 向けの調整**（`core/wamr/CMakeLists.txt`。WAMR のソースは変更しない）:
+    * WAMR に Emscripten 用のプラットフォームはないため、`linux` を使う。必要な POSIX 関数は Emscripten が提供する。
+    * ターゲットは `X86_32` とする。「32 ビット・リトルエンディアン・非整列アクセス可」という意味で選んだもので、x86 のコードは入らない。
+    * Emscripten の `<stdio.h>` は `<wasi/api.h>` 経由で WASI の型を宣言し、WAMR の `platform_wasi_types.h` と重複する。後者のインクルードガード `_PLATFORM_WASI_TYPES_H` を定義して読み飛ばす。
   * `WAMR_BUILD_AOT=0`, `WAMR_BUILD_JIT=0`（決定論性・バイナリ軽量化・全ターゲット同一挙動を優先）。
   * `WAMR_BUILD_LIBC_BUILTIN=0`, `WAMR_BUILD_LIBC_WASI=0`（OS 依存インポート完全遮断）。
   * `WAMR_BUILD_BULK_MEMORY=1`（C/Rust/Zig の `memcpy`/`memset` 命令対応）。
@@ -275,13 +282,17 @@ typedef struct fes_config {
 * **ImGui 基本メニュー**: カートリッジ読み込み、リセット、ステートスロット 0〜9 保存／読込、音声ミュート／音量、入力コンフィグ、表示スケール（整数倍スケーリング対応）、開発モード切替。
 * **確認ダイアログ**: `on_save_resize_request` は、ホストが渡す同期関数 `SaveResizePrompt` へ転送する。
   * コールバックは WASM の `fes_save_write()` 実行中に呼ばれ、中断・再開できない。ここで ImGui モーダルを出すには描画ループの入れ子が必要になり、再入の危険があるうえブラウザでは成立しない。そのため **ImGui ではなく、ブロックするネイティブダイアログ**を使う。
-  * SDL3 ホストは `SDL_ShowMessageBox` を使う。Enter と Escape はどちらも「拒否」とし、ゲーム操作の誤入力で許可されないようにする。表示できない場合も拒否する。ブラウザ版は `window.confirm()` 等の同期ダイアログを渡す想定。
+  * SDL3 ホストは `SDL_ShowMessageBox` を使う。Enter と Escape はどちらも「拒否」とし、ゲーム操作の誤入力で許可されないようにする。表示できない場合も拒否する。ブラウザ版の方法は §4.4 を参照。
   * カートリッジ名は制御文字を除いて表示し、コールバック内ではコンソールに触れない。C++ 例外は C のコアへ伝播させず、拒否として扱う。
   * ダイアログ表示中のキー解放イベントは届かないため、起動・リセット・コマ送り・通常実行のどの経路でも、閉じた後に入力状態を消去する。
+* **ネイティブダイアログ中の停止**: `Platform::is_native_dialog_open` が true を返す間（ファイル選択など）は、コンソールを進めず、音声キューを空にする。閉じたら経過時間と入力状態を捨て、追いかけ実行とキーの押しっぱなしを防ぐ。表示中は全体ショートカットも無効にする。
+  * 更新と更新の間に開いて閉じたダイアログ（エディタのものを含む）は、開いた回数 `Platform::native_dialogs_shown` の変化で検出し、同じ後始末をする。
+  * 表示中は、直前に予約されたコマンド（コマ送り・リセット・読込など）も実行せず、閉じるまで待たせる。終了だけは待たせず、それより前に予約されたコマンドも含めて実行する。
+  * SDL3 ホストの `SdlFileDialogs::is_open()` は、ダイアログの結果を受け取るまで true を返す。選択・キャンセル・エラーのどれでも閉じた扱いになる。結果は別スレッドから届き得るため、開いている数と結果を同じロックで守る。
 * **SRAM の永続化**: カートリッジの起動前に `fes_load_cartridge_with_save()` で渡す（`fes_save_import()` では `fes_init()` に間に合わない）。書き込みは変更がある場合だけで、`fes_save_commit` 要求時（最短 1 秒間隔。起動・リセット中の要求も含め、一時停止中でも回収する）、カートリッジ交換・取り外し・終了時に行う。
   * 保存できないときは交換・終了を中止し、「再試行 / 破棄 / キャンセル」を確認する。既存の SRAM が読めないときは、空データで上書きしないようロードを拒否する。
 * **ステートスロットの画面**: `libfes` のステートは画面を含まないため、スロットファイルの末尾に `FESPIC01`（8 バイト）と 256×240 のパレット番号（61,440 バイト）を付け、一時停止中のロードでも保存時の画面を表示する。`fes_state_load()` は余分な末尾を無視する。この付加データがないファイルもロードでき、次のフレームまで黒画面になる。
-* **カートリッジのサイズ**: 上限を設けない（`spec.md` §3.4）。巨大な無関係のファイルをメモリへ読まないよう、先頭のマジックだけを先に検査する。
+* **カートリッジのサイズ**: 上限を設けない（`spec.md` §3.4。ブラウザ版だけは 256 MiB まで、§4.4）。巨大な無関係のファイルをメモリへ読まないよう、先頭のマジックだけを先に検査する。
 * **デバッグウィンドウ群**:
   * PPU インスペクタ（パターンテーブル 0/1 テクスチャ、ネームテーブル 2 画面＋スクロール枠、64色＆サブパレット、OAM 64 エントリ表）
   * APU インスペクタ（5 チャンネル状態、Direct/SFX/BGM 所有表示、オシロスコープ波形表示）
@@ -320,12 +331,32 @@ typedef struct fes_config {
 * **音声**: 試聴は専用の `AudioOutput` を持ち、最初の再生時に開く。選択中の 1 音だけをバンクにするため、他の音の不備に影響されない。
 * **ファイル選択**: `FileDialogs` インターフェース越しに使い、テストでは偽の実装に差し替える。拡張子を補った結果が既存ファイルになる場合は、上書きせずエラーにする。
 
-### 4.4 ターゲット別差分
+### 4.4 ブラウザ版（`hosts/web`）
+
+`AppShell` と `Session` をそのまま使い、エディタは含めない。`Platform` には内蔵デモの一覧（`demos`）を渡し、`can_quit = false` で終了メニューを隠す。
+
+* **ストレージ**: Emscripten の IDBFS は使わない。同期のたびに、他のタブが保存したファイルを消してしまうためである。代わりに IndexedDB（データベース `fes`）を直接使い、起動時に全ファイルをメモリへ読み込む。読み取りはメモリから返し、書き込みはメモリと IndexedDB の両方へ行う。
+  * **他のタブとの同期**: 書き込みが確定したら、項目名を `BroadcastChannel` で知らせ、受け取ったタブはその項目を読み直す。未確定の変更がある項目は通知で上書きせず、確定した後に読み直す。同じ項目を複数のタブが変更した場合は、最後に確定した書き込みが残る。
+  * **書き込みの分離**: トランザクションは項目ごとに分ける。ただし Chrome は、小さい書き込みの確定前に大きい書き込みが並ぶと、小さい方まで容量超過で中止する（実測）。そのためステートは他の書き込みが終わるまで待たせ、SRAM と設定は待たせない。
+  * **失敗時**: 書けなかった変更はメモリに残し、10 秒ごとと、ページが隠れるときに、SRAM・設定・ステートの順で再試行する。失敗はエラーダイアログで、回復は短い通知で知らせる。未保存のままページを離れようとすると、ブラウザが確認を出す。接続が切れた場合はつなぎ直す。
+  * 名前は `config/…`、`save/<識別キー>`、`state/<スロット>/<識別キー>`。ステートの中身はデスクトップ版のファイルと同じ形式である。
+  * IndexedDB が使えない場合（例外・エラー・10 秒間の無応答）も、メモリだけを使って起動し、保存できないことをエラーダイアログで知らせる。
+  * タブが隠れるとき（`SDL_EVENT_WINDOW_HIDDEN` / `SDL_EVENT_TERMINATING`）に SRAM・設定・レイアウトを保存する。タブを閉じる操作には割り込めないためである。
+* **SRAM の確認**: `window.prompt()` で `allow` と入力した場合だけ許可し、キャンセルや空欄は拒否する。`window.confirm()` は Enter で許可されるが、Enter は Start ボタンでもあり、誤って許可しやすい。
+* **ファイル選択**: `<input type="file">` を使う。開いている間は `is_native_dialog_open` が true になり、ゲームが止まる。`cancel` イベントが届かない場合に備え、ページへの次のクリックやキー入力でも閉じたとみなす。
+* **ファイルの読込**: ファイル選択と D&D は同じ経路（`page.js` の `FesPicker`）を通る。SDL の D&D 処理は、中身を確かめずに全体を読み、コピーも消さないため使わない。先頭 8 バイトとサイズ（256 MiB まで）を調べてから読み込み、ファイルごとに固有のディレクトリ `/cartridges/<番号>/` へ置く。`File > Reload` の対象と読込待ちのもの以外は、`AppShell::needs_file()` で判定して削除する。
+* **WebGL コンテキストの喪失**: メインループを止め、SRAM・設定・レイアウトの保存を試み、ページに理由を表示する。例外で止まる場合も同じ。その後に保存の失敗が分かった場合も、ページに追記する。
+* **音声**: ブラウザは操作があるまで音を出さない。最初のクリックかキー入力で `AudioContext` を再開する。
+* **キャンバス**: 大きさは CSS の `!important` で指定する。高密度ディスプレイで `SDL_CreateRenderer()` がウィンドウを作り直すと、SDL がキャンバスのインラインスタイルを 1×1 にするためである（SDL 3.4.22 で確認）。
+* **内蔵デモ**: `nes_suite.fes` と `super_fes_bros.fes.png` を `fes.wasm` に埋め込む。リンカはターゲット名をモジュール名として書き込むため、`nes_suite` のターゲット名は `tests/` と同じにする。異なると SHA-256 が変わり、デスクトップ版のステートを読めない。
+* **制限**: タッチ操作用のボタンはない。`Ctrl+R` など、アプリが使うキーはブラウザに渡らない（`F11` と `F12` は渡す）。
+
+### 4.5 ターゲット別差分
 
 | ターゲット | レンダリング / 音声 | ストレージ | 固有機能 |
 | :--- | :--- | :--- | :--- |
 | **`hosts/sdl3`** | SDL3 + ImGui (`imgui_impl_sdl3` + `imgui_impl_sdlrenderer3`) | ローカル FS（OS 標準データディレクトリ） | 5 種内蔵エディタ、JSON/バイナリ/ソース配列エクスポート、`.fes.png` パッケージング |
-| **`hosts/web`** | Emscripten + SDL3 + ImGui（`hosts/sdl3` と同じ `SDL_Renderer` バックエンド） | IndexedDB（Emscripten IDBFS / JS 連携） | ファイルピッカー・D&D 読込、エディタ除外 |
+| **`hosts/web`** | Emscripten + SDL3 + ImGui（`hosts/sdl3` と同じ `SDL_Renderer` バックエンド） | IndexedDB（`page.js` から直接使用。§4.4） | ファイルピッカー・D&D 読込、内蔵デモ、エディタ除外 |
 | **`hosts/libretro`** | RetroArch (`RETRO_PIXEL_FORMAT_XRGB8888`, `audio_batch_cb`) | RetroArch 管理 SRAM / ステート | ImGui 不使用、`libfes` 静的リンクのみ |
 
 ---
@@ -335,12 +366,24 @@ typedef struct fes_config {
 * **Nix Flakes (`flake.nix`)**:
   * 既存：`cmake`, `ninja`, `pkg-config`, `python3`, `clang-tools`, `gitleaks`, `mojo8`, `sdl3`。
   * カートリッジビルド用の `wasm32` ツールチェーン：`llvmPackages.clang-unwrapped` と `lld` を環境変数 `FES_WASM_CLANG` / `FES_WASM_LD` で渡し、`cmake/FesCart.cmake` の `fes_add_cart()` が使用する。見つからない環境では該当テストだけを省略する。ソースごとにコンパイルし、コンパイラが出力する依存情報（`-MMD -MF` と `DEPFILE`）を Ninja に渡すため、カートリッジ独自のヘッダーや `fes.h` を変更しても再ビルドされる。
-  * 今後追加予定：必要に応じて `emscripten`（ブラウザビルド用 devShell 分離も検討）。
+  * ブラウザ版は別の `devShells.web`（`cmake`, `emscripten`, `ninja`, `nodejs`, `python3` とカートリッジ用の clang / lld）を使い、既定の devShell を重くしない。Emscripten はキャッシュへライブラリを追加するが、Nix ストアは読み取り専用なので、`shellHook` が `build/emscripten-cache-<バージョン>` へ複製して `EM_CACHE` に設定する。Nixpkgs の Binaryen は Emscripten の想定より新しく、リンクのたびに警告が出るため、`EMCC_CFLAGS=-Wno-version-check` でこの警告だけを消す。
+* **ブラウザ版のビルドと配信**:
+
+  ```bash
+  nix develop .#web --command sh -c "cmake --preset web && cmake --build --preset web"
+  nix develop .#web --command python3 -m http.server -b 127.0.0.1 -d build/web/hosts/web 8000
+  # http://localhost:8000/fes.html を開く
+  ```
+
+  * 成果物は `fes.html` / `fes.js` / `fes.wasm` の 3 ファイル。スレッドを使わないため、COOP / COEP などの特別なヘッダは要らない。
+  * `web` プリセットは `FES_BUILD_WEB_HOST=ON` とし、テスト・CLI・SDL3 ホストは既定で OFF にする。デモは自動でビルドする。`FES_WEB_DEMO_DIR` にビルド済みのディレクトリ（`build/debug` など）を渡すと、それを使う。
+  * C++ の例外は `-fwasm-exceptions` で有効にする。ホストが例外を操作ごとの失敗へ変換するためである。
+  * `-DFES_BUILD_TESTS=ON` を付けると、コアのテストを Node.js で実行できる（`ctest --test-dir build/web`）。
 * **外部 C/C++ 依存の解決（CMake）**:
   * `mojo8`: 現行の 3 段階解決（`FES_MOJO8_SOURCE_DIR` → `find_package(mojo8)` → `FetchContent`）を維持。
   * `WAMR`: コミットハッシュ固定の `FetchContent`（オフライン／Nix 化を見据え `FES_WAMR_SOURCE_DIR` 上書きオプションも併設）。
-  * `Dear ImGui`: `docking` ブランチの **v1.93.1-docking**（コミット `144727fad6ded3055d388dadc4072c9c25ee1891`）に固定した `FetchContent`。`FES_IMGUI_SOURCE_DIR` でローカルソースへ差し替えられる。`FES_BUILD_SDL3_HOST`（既定 ON）/ 将来の `FES_BUILD_WEB_HOST` が有効なときだけ取得する。レイアウト初期化に内部 API の `DockBuilder`（`imgui_internal.h`）を使うため、更新時は `app_shell.cpp` を再確認する。
-  * `SDL3`: `find_package(SDL3 CONFIG REQUIRED)`。SDL3 がない環境でコアだけをビルドするには `-DFES_BUILD_SDL3_HOST=OFF` を指定する。
+  * `Dear ImGui`: `docking` ブランチの **v1.93.1-docking**（コミット `144727fad6ded3055d388dadc4072c9c25ee1891`）に固定した `FetchContent`。`FES_IMGUI_SOURCE_DIR` でローカルソースへ差し替えられる。`FES_BUILD_SDL3_HOST`（デスクトップの既定）か `FES_BUILD_WEB_HOST`（Emscripten の既定）が有効なときだけ取得する。レイアウト初期化に内部 API の `DockBuilder`（`imgui_internal.h`）を使うため、更新時は `app_shell.cpp` を再確認する。
+  * `SDL3`: `find_package(SDL3 CONFIG REQUIRED)`。SDL3 がない環境でコアだけをビルドするには `-DFES_BUILD_SDL3_HOST=OFF` を指定する。ブラウザ版は 3.4.22（コミット `4efb4a0d95e8187a77f2574d197e6843e483c5bf`）に固定した `FetchContent` で取得し、`FES_SDL3_SOURCE_DIR` でローカルソースへ差し替えられる。
   * JSON パーサ（ホスト層のみ）: 小規模な専用実装（`hosts/common/json`）。外部依存はない（C11 コア内 `fes.meta` 抽出は外部依存なしの最小 JSON スキャナで実装し、`libfes` を極小に保つ）。
 * **ホストのテスト（`tests/hosts`）**: ウィンドウを開かずに `ctest` で実行する。純粋ロジック・ファイル保存・`Session` の単体テストに加え、`fes_test_app_shell` が SDL の dummy ドライバとソフトウェアレンダラで UI 全体を動かす。引数にカートリッジと出力先を渡すと各画面を BMP に保存する。`fes_test_editors_ui` は同じ方法で 5 エディタとパッケージング画面を操作する（引数は BMP の出力先）。
 * **警告・サニタイザ規律**:

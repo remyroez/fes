@@ -144,6 +144,8 @@ void run(const CliOptions& options) {
         window.get(), renderer.get(), storage,
         {
             .show_open_dialog = [&] { show_open_dialog(dialogs, shell); },
+            .is_native_dialog_open = [&] { return dialogs.is_open(); },
+            .native_dialogs_shown = [&] { return dialogs.shown(); },
             .confirm_save_resize =
                 [&](const SaveResizeRequest& request) {
                     return confirm_save_resize(window.get(), request);

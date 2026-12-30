@@ -4,14 +4,14 @@ NES 風のビデオ（PPU）およびオーディオ（APU）制約を備えた�
 
 ハードウェア制約準拠の 8-bit 映像・音声ライブラリ **[MOJO-8](https://github.com/remyroez/mojo-8)** を外部ライブラリとして組み込み、実際のファンタジーコンソール開発における実地試験も兼ねて開発しています。
 
-## コンセプト・特徴（予定）
+## コンセプト・特徴
 
 * **NES 準拠のハードウェア制約（Powered by MOJO-8）**
   * **ビデオ**: 256×240、8×8 タイル、16×16 アトリビュートセル、64 色マスターパレット、BG 4 / OBJ 4 サブパレット（各 4 色）、64 スプライト（スキャンラインあたり最大 8 個）、ハードウェアスクロール・ラスタ割り込み対応
   * **オーディオ**: 2A03 相当 5 チャンネル（Pulse×2 / Triangle×1 / Noise×1 / DMC×1）、非線形ミキサー、4-step / 5-step フレームシーケンサー、出力フィルタ
   * **ステート保存**: MOJO-8 のゼロアロケーション・決定論的ステートシリアライズによるセーブステート／リワインド基盤
-* **段階的なマルチプラットフォーム展開**
-  * 初期ホストは **SDL3** を軸に構築し、将来的に **WebAssembly（ブラウザ実行）** および **libretro コア（RetroArch）** 対応も見据えた境界設計を行う。
+* **マルチプラットフォーム統一実行（全ホスト間セーブステート互換）**
+  * 同一の C11 コンソールコア（`libfes` + WAMR + MOJO-8）を **SDL3 デスクトップ（5 種内蔵エディタ＋デバッガ）**、**WebAssembly ブラウザ版（Emscripten）**、**libretro コア（RetroArch）** の全 3 ホストで統一実行。
 
 ## 開発環境・クイックスタート
 
@@ -48,6 +48,27 @@ ctest --preset debug
 # .fes.png カートリッジパッケージング CLI
 ./build/debug/tools/fes-pack/fes-pack --help
 ```
+
+### ブラウザ版（Emscripten）
+
+Emscripten は既定の devShell とは別の `.#web` に入っています。初回は SDL3・MOJO-8・WAMR・Dear ImGui のソースを取得し、WebAssembly 向けにビルドします。
+
+```bash
+# ビルド（fes.html / fes.js / fes.wasm が build/web/hosts/web/ にできる）
+nix develop .#web --command sh -c "cmake --preset web && cmake --build --preset web"
+
+# ローカルで配信し、http://localhost:8000/fes.html を開く（file:// では動きません）
+nix develop .#web --command python3 -m http.server -b 127.0.0.1 -d build/web/hosts/web 8000
+```
+
+* `nes_suite` と Super FES Bros. を内蔵しています。画面下のボタンか `File > Built-in Demos` から起動できます。
+* 手元のカートリッジは、`File` メニューかドラッグ＆ドロップで読み込みます。セーブデータ・ステート・設定はブラウザの IndexedDB に保存されます。
+* デモをビルドし直さず、デスクトップ版のビルド結果を使うには `cmake --preset web -DFES_WEB_DEMO_DIR=build/debug` を指定します。
+* Nix を使わない場合は、環境変数 `FES_EMSCRIPTEN_TOOLCHAIN` に emsdk の `Emscripten.cmake` を指定して `web` プリセットを使います（未検証）。デモのビルドには `wasm32` 対応の clang と `wasm-ld` も必要です。
+
+### libretro コア（RetroArch）
+
+通常ビルドで共有ライブラリ `build/<preset>/hosts/libretro/fes_libretro.{dylib,so,dll}` も同時に生成されます（`-DFES_BUILD_LIBRETRO_CORE=OFF` で無効化可、SDL3/ImGui 非依存）。詳細とコアオプションは [`hosts/libretro/README.md`](./hosts/libretro/README.md) を参照してください。
 
 ### ローカルの `mojo-8` ツリーで実地試験する場合
 

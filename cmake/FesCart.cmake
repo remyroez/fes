@@ -9,8 +9,22 @@ endif()
 if(NOT FES_WASM_LD AND DEFINED ENV{FES_WASM_LD})
   set(FES_WASM_LD "$ENV{FES_WASM_LD}" CACHE FILEPATH "wasm-ld linker")
 endif()
-find_program(FES_WASM_CLANG NAMES clang DOC "clang with a wasm32 backend")
-find_program(FES_WASM_LD NAMES wasm-ld DOC "wasm-ld linker")
+# Emscripten comes with both programs, but does not put them on the PATH.
+set(fes_wasm_hints)
+if(EMSCRIPTEN)
+  find_program(FES_EM_CONFIG NAMES em-config HINTS "${EMSCRIPTEN_ROOT_PATH}")
+  mark_as_advanced(FES_EM_CONFIG)
+  if(FES_EM_CONFIG)
+    execute_process(
+      COMMAND "${FES_EM_CONFIG}" LLVM_ROOT
+      OUTPUT_VARIABLE fes_wasm_hints
+      OUTPUT_STRIP_TRAILING_WHITESPACE
+      ERROR_QUIET
+    )
+  endif()
+endif()
+find_program(FES_WASM_CLANG NAMES clang HINTS ${fes_wasm_hints} DOC "clang with a wasm32 backend")
+find_program(FES_WASM_LD NAMES wasm-ld HINTS ${fes_wasm_hints} DOC "wasm-ld linker")
 
 set(FES_WASM_TOOLCHAIN_FOUND FALSE)
 if(FES_WASM_CLANG AND FES_WASM_LD)

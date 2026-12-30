@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="color-scheme" content="dark">
+    <title>FES</title>
+    <link rel="icon" href="data:,">
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      html, body {
+        height: 100%;
+        margin: 0;
+        overflow: hidden;
+        overscroll-behavior: none;
+        background: #101014;
+        color: #c8c8d0;
+        font: 14px/1.4 system-ui, sans-serif;
+      }
+      body {
+        display: flex;
+        flex-direction: column;
+        height: 100dvh;
+        padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+          env(safe-area-inset-left);
+      }
+      main {
+        position: relative;
+        flex: 1;
+        min-height: 0;
+      }
+      /*
+       * SDL follows this size. When it creates its renderer on a high-density display, it sets the size
+       * to 1 x 1 in between, and would then take that for the lack of a size: hence "!important".
+       */
+      #canvas {
+        position: absolute;
+        width: 100% !important;
+        height: 100% !important;
+        display: block;
+        outline: none;
+        touch-action: none;
+      }
+      #status, #drop {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 1em;
+        padding: 2em;
+        text-align: center;
+        white-space: pre-line;
+        background: #101014;
+      }
+      #drop {
+        margin: 1em;
+        border: 3px dashed #7a9cff;
+        border-radius: 1em;
+        background: rgb(16 16 20 / 80%);
+        font-size: 1.5em;
+        pointer-events: none;
+      }
+      #spinner {
+        width: 2.5em;
+        height: 2.5em;
+        border: 0.3em solid #333340;
+        border-top-color: #7a9cff;
+        border-radius: 50%;
+        animation: spin 1s linear infinite;
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(1turn);
+        }
+      }
+      footer {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.4em 1em;
+        padding: 0.4em 0.8em;
+        border-top: 1px solid #282830;
+        color: #9090a0;
+      }
+      #demos {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.4em;
+      }
+      button {
+        padding: 0.25em 0.8em;
+        border: 1px solid #44445a;
+        border-radius: 0.4em;
+        background: #242430;
+        color: #e8e8f0;
+        font: inherit;
+        cursor: pointer;
+      }
+      button:hover {
+        background: #34344a;
+      }
+      kbd {
+        padding: 0 0.3em;
+        border: 1px solid #44445a;
+        border-radius: 0.3em;
+        font: 0.9em ui-monospace, monospace;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      @media (max-width: 700px), (max-height: 420px) {
+        .hint {
+          display: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <canvas id="canvas" tabindex="-1"></canvas>
+      <div id="drop" hidden>Drop a cartridge to play it
+        (.wasm, .fes, .fes.png)</div>
+      <div id="status" role="status">
+        <div id="spinner"></div>
+        <div id="message">Loading FES...</div>
+        <button id="reload" hidden>Reload the page</button>
+      </div>
+    </main>
+    <footer>
+      <div id="demos"></div>
+      <span class="hint">Drop a cartridge anywhere, or use File &gt; Open Cartridge.</span>
+      <span class="hint">
+        <kbd>&larr;&uarr;&darr;&rarr;</kbd> move &nbsp; <kbd>X</kbd> A &nbsp; <kbd>Z</kbd> B &nbsp;
+        <kbd>Enter</kbd> Start &nbsp; <kbd>Right Shift</kbd> Select
+      </span>
+    </footer>
+
+    <script>
+      const element = (id) => document.getElementById(id);
+      const canvas = element('canvas');
+
+      let reasons = '';
+      const fail = (message) => {
+        reasons += `\n${message}`;
+        element('message').textContent = `FES has stopped.${reasons}`;
+        element('spinner').hidden = true;
+        element('reload').hidden = false;
+        element('status').hidden = false;
+      };
+      element('reload').onclick = () => location.reload();
+
+      var Module = {
+        canvas,
+        onAbort: (reason) => fail(reason),
+        // Called by page.js.
+        fesReady() {
+          element('status').hidden = true;
+        },
+        fesFail: fail,
+        fesAddDemo(title, path) {
+          const button = document.createElement('button');
+          button.textContent = `▶ ${title}`;
+          button.onclick = () => {
+            button.blur(); // Otherwise, Enter would not only be Start in the game.
+            Module.fesOpenPath(path);
+          };
+          element('demos').append(button);
+        },
+      };
+      // Errors in the page do not matter to a running game, unless it is the game that has crashed.
+      window.addEventListener('error', (event) => {
+        if (!element('status').hidden || event.error instanceof WebAssembly.RuntimeError) {
+          fail(event.message);
+        }
+      });
+
+      // SDL only looks at the canvas again when the window changes, but the footer may wrap as well.
+      new ResizeObserver(() => window.dispatchEvent(new Event('resize'))).observe(canvas);
+
+      // SDL starts the sound after the first click or key press. This also brings it back when the
+      // browser has suspended it later, as phones do.
+      for (const type of ['pointerup', 'keydown', 'touchend']) {
+        window.addEventListener(type, () => {
+          const context = Module.SDL3?.audioContext;
+          if (context && context.state !== 'running') {
+            context.resume().catch(() => {});
+          }
+        }, true);
+      }
+
+      // SDL takes all function keys. These stay with the browser: full screen and developer tools.
+      window.addEventListener('keydown', (event) => {
+        if (event.code === 'F11' || event.code === 'F12') {
+          event.stopImmediatePropagation();
+        }
+      }, true);
+
+      canvas.addEventListener('contextmenu', (event) => event.preventDefault());
+
+      // Files that are dropped anywhere take the same way as those from the file dialog. SDL must not
+      // see them: it would read whole files without looking at them, and never delete them.
+      const onDrag = (type, handle) => window.addEventListener(type, (event) => {
+        event.stopImmediatePropagation();
+        handle(event);
+      }, true);
+      const showDrop = (event) => {
+        if (event.dataTransfer?.types.includes('Files')) {
+          event.preventDefault();
+          element('drop').hidden = false;
+        }
+      };
+      onDrag('dragenter', showDrop);
+      onDrag('dragover', showDrop);
+      onDrag('dragleave', (event) => {
+        if (event.relatedTarget === null) {
+          element('drop').hidden = true;
+        }
+      });
+      onDrag('drop', (event) => {
+        event.preventDefault();
+        element('drop').hidden = true;
+        const file = event.dataTransfer?.files[0];
+        if (file) {
+          Module.fesOpenFile?.(file);
+        }
+      });
+    </script>
+    {{{ SCRIPT }}}
+  </body>
+</html>

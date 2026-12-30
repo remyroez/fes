@@ -18,6 +18,7 @@ struct SdlFileDialogs::Inbox {
     };
     std::mutex mutex;
     std::vector<Answer> answers;
+    int open_dialogs = 0;
 };
 
 // Everything that SDL reads until the dialog is closed.
@@ -30,8 +31,11 @@ struct SdlFileDialogs::Pending {
         const std::unique_ptr<Pending> pending(static_cast<Pending*>(user_data));
         if (files == nullptr) {
             SDL_Log("Cannot show the file dialog: %s", SDL_GetError());
-        } else if (*files != nullptr) {
-            const std::scoped_lock lock(pending->inbox->mutex);
+        }
+        // The dialog is gone, whatever the answer. Both change together, so that is_open() has no gap.
+        const std::scoped_lock lock(pending->inbox->mutex);
+        --pending->inbox->open_dialogs;
+        if (files != nullptr && *files != nullptr) {
             pending->inbox->answers.push_back({std::move(pending->request.done), *files});
         }
     }
@@ -43,11 +47,16 @@ SdlFileDialogs::SdlFileDialogs(SDL_Window* window)
 SdlFileDialogs::~SdlFileDialogs() = default;
 
 void SdlFileDialogs::show(FileRequest request) {
+    ++shown_;
     auto pending = std::make_unique<Pending>();
     pending->request = std::move(request);
     pending->inbox = inbox_;
     for (const FileFilter& filter : pending->request.filters) {
         pending->filters.push_back({filter.name.c_str(), filter.pattern.c_str()});
+    }
+    {
+        const std::scoped_lock lock(inbox_->mutex);
+        ++inbox_->open_dialogs;
     }
     Pending* data = pending.release(); // finish() takes it back, always.
     const std::string& path = data->request.default_path;
@@ -73,6 +82,11 @@ void SdlFileDialogs::poll() {
     for (Inbox::Answer& answer : answers) {
         answer.done(std::move(answer.path));
     }
+}
+
+bool SdlFileDialogs::is_open() const {
+    const std::scoped_lock lock(inbox_->mutex);
+    return inbox_->open_dialogs > 0 || !inbox_->answers.empty();
 }
 
 } // namespace fes::host

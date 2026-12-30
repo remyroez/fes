@@ -145,18 +145,21 @@ AppShell::AppShell(
 }
 
 AppShell::~AppShell() {
+    store_everything();
+}
+
+void AppShell::store_everything() {
     try {
         if (!should_quit_) {
             if (const SessionResult stored = session_.store_save_data(); !stored.ok()) {
-                SDL_Log("Save data is lost: %s", stored.message.c_str());
+                SDL_Log("Save data is not stored: %s", stored.message.c_str());
             }
         }
         settings_file_.store_now(settings_text());
         // Before the first frame, ImGui does not know its windows yet.
         if (ImGui::GetFrameCount() > 0) {
-            std::size_t size = 0;
-            const char* layout = ImGui::SaveIniSettingsToMemory(&size);
-            layout_file_.store_now({layout, size});
+            update_layout();
+            layout_file_.store_now(layout_);
         }
     } catch (const std::exception& error) {
         SDL_Log("Cannot store everything: %s", error.what());
@@ -177,11 +180,15 @@ void AppShell::store_settings(std::uint64_t now_ns) {
     ImGuiIO& io = ImGui::GetIO();
     if (io.WantSaveIniSettings) {
         io.WantSaveIniSettings = false;
-        std::size_t size = 0;
-        const char* layout = ImGui::SaveIniSettingsToMemory(&size);
-        layout_.assign(layout, size);
+        update_layout();
     }
     layout_file_.store(layout_, now_ns); // Also tries again after a failure.
+}
+
+void AppShell::update_layout() {
+    std::size_t size = 0;
+    const char* layout = ImGui::SaveIniSettingsToMemory(&size);
+    layout_.assign(layout, size);
 }
 
 /* ---- Commands ---- */
@@ -194,11 +201,23 @@ void AppShell::open_cartridge(std::string path) {
     commands_.push_back({.kind = Command::Kind::load, .path = std::move(path)});
 }
 
+bool AppShell::needs_file(const std::string& path) const {
+    const auto loads = [&path](const Command& command) {
+        return command.kind == Command::Kind::load && command.path == path;
+    };
+    return session_.path() == path || std::ranges::any_of(commands_, loads) ||
+           (blocked_command_ && loads(*blocked_command_));
+}
+
 void AppShell::request_quit() {
     push(Command::Kind::quit);
 }
 
 void AppShell::execute_commands() {
+    const auto quits = [](const Command& command) { return command.kind == Command::Kind::quit; };
+    if (native_dialog_open_ && std::ranges::none_of(commands_, quits)) {
+        return; // The user may still quit, and expects what was asked for before to be done.
+    }
     for (Command& command : std::exchange(commands_, {})) {
         execute(std::move(command));
         // What the user asked for next was meant to follow the success of this one.
@@ -343,9 +362,29 @@ void AppShell::notify(std::string message) {
     notice_until_ns_ = SDL_GetTicksNS() + kNoticeNs;
 }
 
+void AppShell::show_open_dialog() {
+    platform_.show_open_dialog();
+    // Even if it is closed again before the next update(), that has something to recover from.
+    native_dialog_open_ = true;
+}
+
+void AppShell::watch_native_dialogs() {
+    const bool open = platform_.is_native_dialog_open && platform_.is_native_dialog_open();
+    const std::uint64_t shown =
+        platform_.native_dialogs_shown ? platform_.native_dialogs_shown() : native_dialogs_seen_;
+    const bool missed = std::exchange(native_dialogs_seen_, shown) != shown;
+    if (open || missed || native_dialog_open_) {
+        // While it is open, too: nothing may pile up, and keys may be pressed or released elsewhere.
+        prompt_shown_ = true;
+        recover_from_prompt();
+    }
+    native_dialog_open_ = open;
+}
+
 /* ---- Running ---- */
 
 void AppShell::update(std::uint64_t elapsed_ns) {
+    watch_native_dialogs();
     const bool discard = std::exchange(discard_elapsed_, false);
     execute_commands();
     if (should_quit_) {
@@ -359,7 +398,8 @@ void AppShell::update(std::uint64_t elapsed_ns) {
         platform_.extension->update(elapsed_ns, settings_);
     }
     audio_.set_volume(settings_.volume, settings_.muted);
-    const bool dialog_open = blocked_command_.has_value() || !error_.empty();
+    const bool dialog_open =
+        blocked_command_.has_value() || !error_.empty() || native_dialog_open_;
     if (session_.has_cartridge() && crash_.empty() && !paused_ && !dialog_open) {
         run_frames(elapsed_ns);
     } else {
@@ -481,7 +521,7 @@ bool AppShell::shortcuts_are_blocked() const {
     const ImGuiContext& imgui = *ImGui::GetCurrentContext();
     const bool typing = imgui.IO.WantTextInput ||
                         (imgui.ActiveId != 0U && imgui.ActiveId == imgui.InputTextState.ID);
-    return typing || blocked_command_.has_value() || !error_.empty() ||
+    return typing || blocked_command_.has_value() || !error_.empty() || native_dialog_open_ ||
            ImGui::GetTopMostPopupModal() != nullptr;
 }
 
@@ -505,7 +545,7 @@ void AppShell::handle_key(const SDL_KeyboardEvent& key) {
     }
     if ((key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) != 0) { // Command on macOS.
         if (key.key == SDLK_O && platform_.show_open_dialog) {
-            platform_.show_open_dialog();
+            show_open_dialog();
         } else if (key.key == SDLK_R && has_cartridge) {
             push(Command::Kind::reset);
         }
@@ -588,7 +628,15 @@ void AppShell::draw_menu_bar() {
 void AppShell::draw_file_menu() {
     const bool has_cartridge = session_.has_cartridge();
     if (ImGui::MenuItem("Open Cartridge...", "Ctrl+O", false, bool{platform_.show_open_dialog})) {
-        platform_.show_open_dialog();
+        show_open_dialog();
+    }
+    if (!platform_.demos.empty() && ImGui::BeginMenu("Built-in Demos")) {
+        for (const BuiltInDemo& demo : platform_.demos) {
+            if (ImGui::MenuItem(demo.title.c_str())) {
+                open_cartridge(demo.path);
+            }
+        }
+        ImGui::EndMenu();
     }
     if (ImGui::MenuItem("Reload", nullptr, false, session_.can_reload())) {
         push(Command::Kind::reload);
@@ -596,9 +644,11 @@ void AppShell::draw_file_menu() {
     if (ImGui::MenuItem("Eject", nullptr, false, has_cartridge)) {
         push(Command::Kind::eject);
     }
-    ImGui::Separator();
-    if (ImGui::MenuItem("Quit")) {
-        request_quit();
+    if (platform_.can_quit) {
+        ImGui::Separator();
+        if (ImGui::MenuItem("Quit")) {
+            request_quit();
+        }
     }
 }
 

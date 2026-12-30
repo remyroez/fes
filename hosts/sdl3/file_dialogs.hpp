@@ -4,6 +4,7 @@
 
 #include <SDL3/SDL_video.h>
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
@@ -43,6 +44,11 @@ public:
     void show(FileRequest request) override;
     // Delivers the answers that have arrived.
     void poll();
+    // From show() until the user has cancelled, the dialog has failed, or poll() has delivered the
+    // choice.
+    [[nodiscard]] bool is_open() const;
+    // How often show() was called.
+    [[nodiscard]] std::uint64_t shown() const { return shown_; }
 
 private:
     struct Inbox;
@@ -50,6 +56,7 @@ private:
 
     SDL_Window* window_;
     std::shared_ptr<Inbox> inbox_;
+    std::uint64_t shown_ = 0; // Only the main thread uses it.
 };
 
 } // namespace fes::host

@@ -73,6 +73,8 @@ public:
     // Reads the last file again, even if it crashed while booting.
     [[nodiscard]] SessionResult reload(UnsavedData unsaved);
     [[nodiscard]] bool can_reload() const { return !path_.empty(); }
+    // The file that reload() reads, or empty.
+    [[nodiscard]] const std::string& path() const { return path_; }
     [[nodiscard]] SessionResult eject(UnsavedData unsaved);
 
     [[nodiscard]] SessionResult reset();

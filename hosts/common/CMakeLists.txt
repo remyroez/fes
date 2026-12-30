@@ -1,4 +1,4 @@
-# Shared by every ImGui host (SDL3 now, Emscripten later): emulation session, menus, debugger.
+# Shared by every ImGui host (desktop and browser): emulation session, menus, debugger.
 add_library(
   fes_host_common
   STATIC
