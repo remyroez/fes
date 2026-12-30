@@ -1,0 +1,287 @@
+# FES (Fantasy Entertainment System) — アーキテクチャ設計書
+
+ステータス: 確定（M1 ベースライン）  
+最終更新: 2026-12-30
+
+本書は [docs/spec.md](./spec.md) を実現するためのモジュール境界、C11 コア／C++20 ホスト層の責務分離、WAMR および MOJO-8 の統合設計、ビルド・テスト戦略、ならびに実装マイルストーンを定義する。
+
+---
+
+## 1. 全体アーキテクチャ
+
+FES は **プラットフォーム非依存の C11 コンソールコア（`libfes`）** と、それを駆動する **C++20 ホスト層（SDL3 / Emscripten / libretro）** に厳密に分離する。
+
+```mermaid
+flowchart TD
+    subgraph Cartridges["カートリッジ (.wasm / .fes / .fes.png)"]
+        C_GAME["任意言語製 WASM ゲーム\n(C11 sdk/c/fes.h, Rust, Zig 等)"]
+    end
+
+    subgraph Hosts["C++20 ホスト層"]
+        H_COMMON["hosts/common\n(ImGui メニュー / デバッガ / 確認ダイアログ / パレット変換)"]
+        H_SDL["hosts/sdl3\n(スタンドアローン + 5種内蔵エディタ + FS)"]
+        H_WEB["hosts/web\n(Emscripten + WebGL/SDL3 + IndexedDB)"]
+        H_RETRO["hosts/libretro\n(RetroArch 極薄コア / UI なし)"]
+
+        H_SDL --> H_COMMON
+        H_WEB --> H_COMMON
+    end
+
+    subgraph Core["C11 コンソールコア (libfes)"]
+        F_CORE["fes_core\n(ライフサイクル / 1フレーム制御)"]
+        F_CART["fes_cart\n(.wasm/.fes/.fes.png ローダ / fes.meta)"]
+        F_VM["fes_vm\n(WAMR 抽象層 / ABI バインディング / スナップショット)"]
+        F_VID["fes_video\n(CHR バンク管理 / ラスタ中継 / デバッグシャドー)"]
+        F_AUD["fes_audio\n(SFX・BGM ドライバ / 2A03 API / デバッグシャドー)"]
+        F_SAVE["fes_save / fes_state\n(永続 SRAM ポリシー / 決定論ステート統合)"]
+        F_DBG["fes_debug\n(読み取り専用 PPU/APU/VM インスペクタ API)"]
+
+        F_CORE --> F_CART
+        F_CORE --> F_VM
+        F_CORE --> F_VID
+        F_CORE --> F_AUD
+        F_CORE --> F_SAVE
+        F_DBG --> F_VID
+        F_DBG --> F_AUD
+        F_DBG --> F_VM
+    end
+
+    subgraph External["外部ライブラリ (非フォーク・境界遵守)"]
+        WAMR["WAMR (wasm-micro-runtime)\nC11 インタプリタ"]
+        MOJO8["MOJO-8 (mojo8::mojo8)\nNES PPU / APU / State"]
+    end
+
+    C_GAME --> F_CART
+    H_COMMON --> F_CORE
+    H_COMMON --> F_DBG
+    H_RETRO --> F_CORE
+    F_VM --> WAMR
+    F_VID --> MOJO8
+    F_AUD --> MOJO8
+    F_SAVE --> MOJO8
+```
+
+### レイヤー間の厳守ルール
+
+1. **コアは OS / GUI / オーディオドライバへ一切依存しない**
+   - `libfes` は標準 C11 ライブラリ、MOJO-8、WAMR のみに依存する（ファイル I/O やダイアログ表示はバイトバッファ渡しまたはホストコールバック経由）。
+2. **ホストは MOJO-8 や WAMR の内部を直接触らない**
+   - 映像・音声出力、デバッグ情報取得、セーブステート操作はすべて `libfes` の公開 C11 ヘッダ（`include/fes/*.h`）を経由する。
+   - 例外はスタンドアローン版内蔵エディタの試聴用プレビューであり、これも `libfes` が提供するプレビュー補助 API または独立 `fes_console_t` インスタンス経由で MOJO-8 を鳴らす。
+3. **WASM ランタイムを `fes_vm` の裏へ完全隔離する**
+   - WAMR 固有ヘッダ（`wasm_export.h` 等）は `core/src/vm_wamr.c` のみでインクルードし、上位コアやホストへ漏らさない。
+   - 公開 API で実現できない処理（自動実行の抑止、グローバル・テーブル・線形メモリの保存と復元）は `core/wamr/fes_wamr_shim.c` に隔離する。WAMR の内部構造体に触れるのはこのファイルだけであり、WAMR 更新時はここを再確認する。
+
+---
+
+## 2. ディレクトリ構成計画
+
+```text
+fes/
+├── CMakeLists.txt
+├── CMakePresets.json
+├── flake.nix / flake.lock
+├── docs/
+│   ├── concept.md
+│   ├── spec.md                   # 確定仕様書
+│   ├── architecture.md           # 本書
+│   └── mojo8-integration.md      # MOJO-8 連携・フィードバックログ
+├── core/                         # C11 コンソールコア (libfes)
+│   ├── CMakeLists.txt
+│   ├── wamr/                     # WAMR のビルド設定と内部アクセス用シム (fes_wamr_shim)
+│   ├── include/fes/
+│   │   ├── fes.h                 # 公開アンブレラヘッダ
+│   │   ├── types.h               # ステータス・設定・コールバック型
+│   │   ├── console.h             # 起動・カートリッジ読込・1フレーム実行・入力
+│   │   ├── state.h               # セーブステート・永続 SRAM API
+│   │   ├── debug.h               # PPU/APU/VM 読み取り専用インスペクタ API
+│   │   └── assets.h              # パレット LUT・内蔵アセットバイナリ検証補助
+│   └── src/
+│       ├── core.c                # フレームパイプライン・ライフサイクル
+│       ├── cart.c                # .wasm / .fes / .fes.png(feSC) / fes.meta / SHA-256
+│       ├── vm_wamr.c             # WAMR 統合・ABI 登録・境界検証・VM スナップショット
+│       ├── vm_bindings.c         # "fes" モジュール公開関数の実装本体
+│       ├── video.c               # MOJO-8 Video 接続・CHR 1KiB バンク管理・ラスタ・シャドー
+│       ├── audio.c               # MOJO-8 Audio 接続・SFX/BGM ドライバ・2A03 API・シャドー
+│       ├── save.c                # 永続 SRAM 管理・サイズポリシー検証
+│       ├── state.c               # セーブステート結合・CRC32・アトミック復元
+│       ├── hash.c                # SHA-256・CRC-32・リトルエンディアン入出力
+│       ├── assets.c              # CHR 変換・サウンドバンク検証・NES 周期表
+│       ├── debug.c               # インスペクタ API・ログ
+│       ├── palette_2c02.c        # 標準 NES 64色 RGB888/RGBA8888 LUT
+│       └── internal.h            # コア内部構造体定義
+├── cmake/                        # 警告設定 (FesWarnings)・カートリッジビルド (FesCart)
+├── hosts/                        # C++20 ホスト群
+│   ├── common/                   # SDL3 / Emscripten 共通 C++20 + ImGui 層
+│   │   ├── app_shell.{hpp,cpp}   # メインメニュー・状態遷移・入力マッピング
+│   │   ├── debug_ui.{hpp,cpp}    # PPU/APU/OAM/ステート/ログ ImGui ウィンドウ
+│   │   ├── asset_io.{hpp,cpp}    # アセット JSON <-> バイナリ <-> ソース配列変換
+│   │   └── storage.hpp           # 永続ストレージ抽象 (FS / IndexedDB)
+│   ├── sdl3/                     # スタンドアローンデスクトップホスト
+│   │   ├── main.cpp
+│   │   ├── fs_storage.{hpp,cpp}
+│   │   └── editors/              # 5種内蔵エディタ (Palette/CHR/Map/SFX/BGM)
+│   ├── web/                      # Emscripten ブラウザホスト
+│   │   ├── main.cpp
+│   │   ├── idb_storage.{hpp,cpp}
+│   │   └── shell.html
+│   └── libretro/                 # libretro コア (UI なし)
+│       └── libretro_fes.cpp
+├── sdk/
+│   └── c/
+│       └── fes.h                 # ゲーム開発用リファレンス C11 単一ヘッダ SDK
+├── tools/
+│   └── fes-pack/                 # CLI ツール (.fes.png 生成・アセット配列変換・検証)
+├── tests/
+│   ├── mojo8_smoke.c             # M0 MOJO-8 疎通テスト
+│   ├── core/                     # C11 コア単体・結合・境界テスト (ctest)
+│   └── carts/
+│       └── nes_suite/            # NES 互換性検証テストカートリッジ
+└── examples/
+    └── carts/
+        └── super_fes_bros/       # マリオ風 3 ステージサンプルゲーム
+```
+
+---
+
+## 3. C11 コンソールコア（`libfes`）詳細設計
+
+### 3.1 `fes_console_t` 公開 API 境界
+
+```c
+typedef struct fes_host_callbacks {
+    /* 64 KiB 超の SRAM 拡張要求時に呼ばれる。true で許可、false で拒否。NULL 時は拒否。 */
+    bool (*on_save_resize_request)(size_t requested_bytes, size_t current_bytes, void* user_data);
+    /* デバッグログ出力通知（任意） */
+    void (*on_log)(const char* utf8_msg, size_t len, void* user_data);
+    void* user_data;
+} fes_host_callbacks_t;
+
+typedef struct fes_config {
+    bool dev_mode;                  /* true: カートリッジ・メモリ・セーブ上限解除 */
+    uint32_t frame_budget_ms;       /* 無限ループ保護用フレーム予算（0 でデフォルト） */
+    fes_host_callbacks_t callbacks;
+} fes_config_t;
+```
+
+ホストが毎フレーム呼び出す最小手順：
+1. `fes_set_input(console, player, buttons_mask)`
+2. `fes_step_frame(console)` — 内部で `fes_update` → サウンドドライバ → `mojo8_step_frame` → `mojo8_video_render` → `mojo8_audio_render` を決定論的に完了する。
+3. `fes_get_framebuffer_indices(console)`（256×240 パレットインデックス）または `fes_convert_rgba8888(...)` で画面取得。
+4. `fes_get_audio_pcm(console, &out_frames)` で 735 フレーム分のステレオ 16-bit PCM を取得。
+
+**再入規則**: ホストコールバック（`on_log` / `on_save_resize_request`）の中から、コンソールを変更する API（破棄・ロード・アンロード・リセット・フレーム実行・ステート保存／復元・セーブデータの取り込み）を呼ぶと `FES_ERR_BAD_CONTEXT` で拒否する（戻り値のない関数は何もしない）。判定は `fes_console_enter()` に集約する。起動失敗を通知する `on_log` の間も起動フェーズを維持するため、同じ規則が適用される。
+
+**ロードの順序**: 解析 → セーブデータの検証と確保 → 新しい VM の生成とエクスポート検証 → 旧カートリッジの取り外し → 起動。取り外しより後に残る失敗は、カートリッジ自身のトラップだけである。
+
+### 3.2 WAMR 統合とセーブステート設計（`vm_wamr.c`）
+
+* **WAMR ビルド構成**:
+  * `WAMR_BUILD_INTERP=1`（デスクトップ／libretro では `WAMR_BUILD_FAST_INTERP=1`、Emscripten ビルド時は移植性最優先の Classic Interpreter も選択可能）。
+  * `WAMR_BUILD_AOT=0`, `WAMR_BUILD_JIT=0`（決定論性・バイナリ軽量化・全ターゲット同一挙動を優先）。
+  * `WAMR_BUILD_LIBC_BUILTIN=0`, `WAMR_BUILD_LIBC_WASI=0`（OS 依存インポート完全遮断）。
+  * `WAMR_BUILD_BULK_MEMORY=1`（C/Rust/Zig の `memcpy`/`memset` 命令対応）。
+* **メモリ境界検証とサンドボックス**:
+  * `"fes"` ホスト関数へ渡される `(ptr, len)` はすべて `fes_vm_span()` で検証し（`wasm_runtime_validate_app_addr()` は失敗時に例外を設定してカートリッジをトラップさせるため使用しない）、整数オーバーフロー・境界外アクセスを即座に `FES_ERR_FAULT` として弾く。
+  * 通常モードでは線形メモリ最大ページ数を **32 pages（2 MiB）** にクランプする（モジュールが宣言する `min_pages > 32` の場合は通常モードでロード拒否し、開発モードの案内エラーを返す）。
+* **WASM 状態のスナップショット（フレーム境界）**:
+  * フレーム境界では WASM コールスタックが空であるため、VM 状態は以下の 3 要素で完全に再現できる：
+    1. **全グローバル**（LLVM 生成の `__stack_pointer` 等の非エクスポートグローバルを含む）。WAMR の `global_data` 領域を生のまま複製せず、型ごとにリトルエンディアンで記録するため、ホストのエンディアンに依存しない。
+    2. **線形メモリの現在ページ数**（`cur_page_count`）および **メモリバイト列本体**（`cur_page_count * 65536` バイト）。
+    3. **テーブル要素**と、`data.drop` / `elem.drop` 済みセグメントのフラグ（Reference-types / Bulk-memory により実行中に変化し得るため）。
+  * 通常モードではセーブステートの線形メモリ領域を `32 * 65536` バイト（2 MiB）固定枠とし、`cur_page_count` 以降をゼロパディングすることで、`fes_state_size()` をカートリッジ起動中ずっと不変にする（libretro `retro_serialize_size()` 完全適合）。
+  * 復元時、現在の `cur_page_count` とステート内 `saved_page_count` が異なる場合は、事前に確保した線形メモリブロックへ差し替えてからメモリとグローバルを上書きする（適用フェーズでは確保を行わないため失敗しない）。
+  * CRC-32 は改竄を防がないため、値そのものも適用前に検証する：不変グローバルが現在値と一致すること、参照が存在する関数または null を指すこと、テーブルの大きさが宣言の範囲内であること、アクティブ／宣言的セグメントが破棄済みであること。
+* **初期化関数の扱い**: WAMR はインスタンス化の時点で start 関数と `__wasm_call_ctors` 等を実行予算の外で自動実行する。シムはこれを切り離し、エクスポート名ではなく**関数番号**（`fes_wamr_autorun_t`）で保持する。名前を予約しないため、カートリッジのエクスポート名とは衝突しない。型の検査は VM 生成時、つまり旧カートリッジを取り外す前に行う。
+* **インポート登録**: 全 `"fes"` 関数を WAMR の raw native 形式 1 種類で受け、`vm_bindings.c` の表（名前・シグネチャ・許可フェーズ・実装）から呼び分ける。ABI 別のアセンブリトランポリンは不要。
+* **無限ループ対策**: `WAMR_BUILD_INSTRUCTION_METERING=1` による命令数制限（詳細は spec.md 3.4）。
+  * **一括命令は軽減しない**: `memory.fill` / `memory.copy` / `memory.init` / `table.*` は長さによらず 1 命令と数えられる。残り命令数はインタプリタのローカル変数にあり、コアから長さに応じて減算できない。避けるには WAMR へのパッチ、カートリッジのバイトコード書き換え、または一括命令の禁止（主要コンパイラの標準出力が動かなくなる）が必要で、いずれも採らない。ホスト関数が処理するデータ量はコア側で別途制限している（1 フレーム 64 MiB。サウンドバンクのロードは検証の手間も加算する）。
+
+### 3.3 CHR バンク管理と MOJO-8 アダプタ（`video.c`）
+
+* MOJO-8 の設定は NES 忠実な `pattern_table_count = 2`, `tiles_per_pattern_table = 256` を固定維持する。
+* `fes_video` 内部に CHR バンクプール（通常最大 256 バンク × 64 タイル × 16 B 2bpp = 最大 256 KiB）と、現在マップ中の 8 スロット配列 `uint32_t chr_slots[8]` を保持する。
+* `fes_chr_map_1k(slot, bank_id)` または `fes_chr_set_tile()` が呼ばれたとき：
+  * 既に同一バンクがマップ済みならノーオペレーション（無駄な転送を回避）。
+  * 変更があったスロット（64 タイル）のみ 2bpp → 1B/px 展開して `mojo8_video_set_pattern_tile()` で MOJO-8 へ同期する。
+  * ※ 1 スキャンライン途中での CHR バンク切替（ラスタコールバック内）も MOJO-8 の `on_scanline` からそのまま反映可能。将来的にフレーム内多数切替の性能がボトルネックになれば、MOJO-8 側へバルク転送／バンク切替 API をフィードバック提案する。
+* **デバッガ用シャドー状態**:
+  * MOJO-8 v0.1.0 は VRAM・パレット・OAM・スクロールの getter を持たないため、`fes_video` 側でネームテーブル、属性テーブル、パレット、OAM、スクロール、ミラーリング、マスクの軽量シャドーコピーを保持する。
+  * `fes_state_load()` 成功時にシャドー状態も同時に復元し、MOJO-8 実状態との乖離を防ぐ。
+
+### 3.4 二層オーディオアーキテクチャ（`audio.c`）
+
+* **チャンネル所有権モデル**:
+  * 5 チャンネル（Pulse0, Pulse1, Triangle, Noise, DMC）それぞれについて、毎フレーム以下の優先順位で出力を決定する：
+    1. **Direct（低レベル API）**: カートリッジが `fes_apu_*` で直接設定したチャンネル（明示的リリースまたは高レベル再生命令まで維持）。
+    2. **SFX（高レベル効果音）**: 再生中の効果音のうち最も優先度が高いもの。
+    3. **BGM（高レベル音楽）**: 再生中の BGM トラック。
+* **デバッガ用シャドー状態**:
+  * 各チャンネルの直近設定値（周波数、デューティ、音量、モード、現在の所有者 Direct/SFX/BGM、直近生成 PCM 波形リングバッファ）を `fes_debug` へ公開する。
+  * MOJO-8 内部のエンベロープ残量・長さカウンタ残量等については、MOJO-8 へインスペクション getter API 追加を提案する（[docs/mojo8-integration.md](./mojo8-integration.md) 参照）。
+
+### 3.5 セーブステートのアトミック性（`state.c`）
+
+`fes_state_load(console, data, size)` は以下の 2 フェーズで実行し、失敗時にコンソール状態を一切汚さない：
+1. **検証フェーズ（無破壊）**: ヘッダマジック・バージョン・カートリッジ SHA-256 一致・全体 CRC-32・各セクション境界・WASM ページ数範囲・CHR バンクインデックス妥当性・サウンドドライバと VM の値を検証。適用に必要なメモリ（デコード用の作業領域、ページ数が異なる場合の線形メモリ、バンク数が異なる場合の CHR バンクプール）もここで確保し、稼働中のバッファには触れない。
+2. **適用フェーズ**: まず `mojo8_state_load()`（MOJO-8 自身がアトミック検証を行う）を実行し、成功を確認したうえで FES 内部状態・シャドー状態・WASM VM 状態を適用する。MOJO-8 が拒否した場合は確保済みの領域を捨てるだけで元の状態が保たれる。成功後の適用は確保を伴わず、失敗しない。
+
+---
+
+## 4. C++20 ホスト層設計
+
+### 4.1 共通基盤（`hosts/common`）
+
+スタンドアローン（SDL3）とブラウザ（Emscripten）は「内蔵エディタの有無」と「ファイル／ストレージ経路」以外はほぼ同一挙動とするため、以下を C++20 で完全共有する：
+
+* **エミュレーションループ**: 固定 60 Hz アキュムレータ + SDL3 オーディオストリーム同期（一時停止・コマ送り・リセット・開発モード切替対応）。
+* **ImGui 基本メニュー**: カートリッジ読み込み、リセット、ステートスロット 0〜9 保存／読込、音声ミュート／音量、入力コンフィグ、表示スケール（整数倍スケーリング対応）、開発モード切替。
+* **確認ダイアログ**: `on_save_resize_request` 発生時に ImGui モーダルダイアログを表示してユーザーへ許可／拒否を問い合わせる（同期またはポーズ待機で安全に処理）。
+* **デバッグウィンドウ群**:
+  * PPU インスペクタ（パターンテーブル 0/1 テクスチャ、ネームテーブル 2 画面＋スクロール枠、64色＆サブパレット、OAM 64 エントリ表）
+  * APU インスペクタ（5 チャンネル状態、Direct/SFX/BGM 所有表示、オシロスコープ波形表示）
+  * VM / ステートインスペクタ（WASM メモリ使用ページ数、フレーム数、セーブステートサイズ、SRAM 使用量、デバッグログコンソール）
+
+### 4.2 ターゲット別差分
+
+| ターゲット | レンダリング / 音声 | ストレージ | 固有機能 |
+| :--- | :--- | :--- | :--- |
+| **`hosts/sdl3`** | SDL3 + ImGui (SDL_Renderer3 / GPU) | ローカル FS（OS 標準データディレクトリ） | 5 種内蔵エディタ、JSON/バイナリ/ソース配列エクスポート、`.fes.png` パッケージング |
+| **`hosts/web`** | Emscripten + SDL3 + WebGL2 + ImGui | IndexedDB（Emscripten IDBFS / JS 連携） | ファイルピッカー・D&D 読込、エディタ除外 |
+| **`hosts/libretro`** | RetroArch (`RETRO_PIXEL_FORMAT_XRGB8888`, `audio_batch_cb`) | RetroArch 管理 SRAM / ステート | ImGui 不使用、`libfes` 静的リンクのみ |
+
+---
+
+## 5. 依存管理・ビルド・ツールチェーン設計
+
+* **Nix Flakes (`flake.nix`)**:
+  * 既存：`cmake`, `ninja`, `pkg-config`, `python3`, `clang-tools`, `gitleaks`, `mojo8`, `sdl3`。
+  * カートリッジビルド用の `wasm32` ツールチェーン：`llvmPackages.clang-unwrapped` と `lld` を環境変数 `FES_WASM_CLANG` / `FES_WASM_LD` で渡し、`cmake/FesCart.cmake` の `fes_add_cart()` が使用する。見つからない環境では該当テストだけを省略する。ソースごとにコンパイルし、コンパイラが出力する依存情報（`-MMD -MF` と `DEPFILE`）を Ninja に渡すため、カートリッジ独自のヘッダーや `fes.h` を変更しても再ビルドされる。
+  * 今後追加予定：必要に応じて `emscripten`（ブラウザビルド用 devShell 分離も検討）。
+* **外部 C/C++ 依存の解決（CMake）**:
+  * `mojo8`: 現行の 3 段階解決（`FES_MOJO8_SOURCE_DIR` → `find_package(mojo8)` → `FetchContent`）を維持。
+  * `WAMR`: コミットハッシュ固定の `FetchContent`（オフライン／Nix 化を見据え `FES_WAMR_SOURCE_DIR` 上書きオプションも併設）。
+  * `Dear ImGui`: リリースタグ固定の `FetchContent`（`FES_BUILD_SDL3_HOST` / `FES_BUILD_WEB_HOST` 有効時のみ取得。`libretro` やコア単体テスト時は不要）。
+  * JSON パーサ（ホスト層のみ）: C++20 ホスト側のアセット JSON 読込に軽量ヘッダオンリーライブラリ（例: `nlohmann/json`）または小規模専用パーサを採用（C11 コア内 `fes.meta` 抽出は外部依存なしの最小 JSON スキャナで実装し、`libfes` を極小に保つ）。
+* **警告・サニタイザ規律**:
+  * C11 コアは `-std=c11 -Wall -Wextra -Wpedantic -Wshadow -Wconversion` + `debug`/`sanitize` プリセットで `-Werror`。
+  * C++20 ホストは `-std=c++20 -Wall -Wextra -Wpedantic`。
+  * WAMR / ImGui 等の外部ソースは `SYSTEM` インクルードかつ外部ターゲット側警告分離とし、自前コードの `-Werror` を厳守する。
+  * `sanitize` プリセットは自前コードに ASan / UBSan を適用する。**WAMR は UBSan の対象外**（`-fno-sanitize=undefined`）で、ASan だけを適用するため、WAMR 内部の未定義動作は検出されない。
+  * `find_package` で見つかるビルド済みの MOJO-8（Nix devShell の既定）は、どちらのサニタイザでも計装されない。計装するには `FES_MOJO8_SOURCE_DIR` でソースからビルドする。
+  * macOS では LeakSanitizer が既定で無効なので、リークも検査するには `ASAN_OPTIONS=detect_leaks=1 ctest --preset sanitize` を使う（Nix の clang が必要）。
+  * `core/wamr/fes_wamr_shim.c` は WAMR の内部ヘッダーが必要とするため、C11 の**言語拡張を有効**にしてビルドする。それ以外のコアは拡張なしの `-std=c11` とする。
+
+---
+
+## 6. マイルストーンとオーケストレーション体制
+
+`AGENTS.md` の 3 エージェント体制（Leader: Gemini Neon / Main Impl: Claude Code / Test & Audit: Codex）で以下の段階的マイルストーンを進行する。
+
+| マイルストーン | ゴール | 主な成果物 |
+| :--- | :--- | :--- |
+| **M1: 仕様・設計確定（完了）** | 実行モデル・ABI・カートリッジ形式・ホスト境界の合意 | `docs/spec.md`, `docs/architecture.md`, `docs/mojo8-integration.md` 更新 |
+| **M2: C11 コア + WAMR + テストカートリッジ** | ヘッドレスで WASM カートリッジが動作し、全 PPU/APU/CHR/SRAM/ステート検証が `ctest` (debug + sanitize) で通る | `core/` (`libfes`), `sdk/c/fes.h`, `tests/carts/nes_suite`, コア単体/結合テスト, Codex メモリ＆決定論監査 |
+| **M3: SDL3 + ImGui スタンドアローン（プレイ＆デバッガ）** | デスクトップで `nes_suite` が遊べ、メニュー・ステート S/L・SRAM 確認ダイアログ・PPU/APU デバッガが動く | `hosts/common/`, `hosts/sdl3/`（プレイ＆デバッグ機能）, `tools/fes-pack`（`.fes.png` 生成） |
+| **M4: 内蔵エディタ + サンプルゲーム** | 5 種内蔵エディタ（JSON/バイナリ/配列変換）と、マリオ風 3 ステージゲームが完成 | `hosts/sdl3/editors/`, `examples/carts/super_fes_bros/` |
+| **M5: Emscripten + libretro + 総合監査** | ブラウザ版と RetroArch コアが動作し、全ホスト間セーブステート互換を確認、MOJO-8 フィードバックを総括 | `hosts/web/`, `hosts/libretro/`, Codex 総合セキュリティ／UB／互換性監査 |

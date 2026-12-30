@@ -33,9 +33,33 @@ set(
   "Pinned Git commit or tag for mojo-8 FetchContent fallback"
 )
 
+# WAMR (wasm-micro-runtime) is resolved in core/wamr/CMakeLists.txt. The commit below is WAMR-2.4.6.
+set(
+  FES_WAMR_SOURCE_DIR
+  ""
+  CACHE PATH
+  "Optional local path to a wasm-micro-runtime source tree (overrides FetchContent)"
+)
+set(
+  FES_WAMR_GIT_REPOSITORY
+  "https://github.com/bytecodealliance/wasm-micro-runtime.git"
+  CACHE STRING
+  "Git repository URL for WAMR FetchContent"
+)
+set(
+  FES_WAMR_GIT_TAG
+  "0fa421193212b3fb45c7f59ec53662cc2851fcc7"
+  CACHE STRING
+  "Pinned Git commit or tag for WAMR FetchContent"
+)
+option(FES_WAMR_FAST_INTERP "Use WAMR's fast interpreter instead of the classic one" ON)
+
 if(PROJECT_IS_TOP_LEVEL)
   set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 endif()
+
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+include(FesWarnings)
 
 # Resolve MOJO-8 in priority order:
 # 1. Explicit local source tree (FES_MOJO8_SOURCE_DIR) for rapid field-testing against local edits
@@ -62,7 +86,10 @@ else()
   endif()
 endif()
 
+add_subdirectory(core)
+
 if(FES_BUILD_TESTS)
   include(CTest)
+  include(FesCart)
   add_subdirectory(tests)
 endif()

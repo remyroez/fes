@@ -40,6 +40,11 @@
             gitleaks
           ];
 
+          # Cartridge (wasm32) toolchain. The unwrapped clang is passed by path instead of through
+          # PATH so that it never shadows the wrapped host compiler. See cmake/FesCart.cmake.
+          FES_WASM_CLANG = "${pkgs.llvmPackages.clang-unwrapped}/bin/clang";
+          FES_WASM_LD = "${pkgs.llvmPackages.lld}/bin/wasm-ld";
+
           buildInputs = with pkgs; [
             mojo8
             sdl3

@@ -1,0 +1,852 @@
+/* Save states: fixed size, exact determinism, and loads that succeed completely or not at all. */
+
+#include "internal.h"
+#include "test_util.h"
+
+/* Offset of the video registers: header, frame count, PRNG, and three times two buttons. */
+#define FES_STATE_VIDEO (96U + 8U + 8U + 6U)
+
+/*
+ * Touches every part of the state without a WebAssembly toolchain: globals, growing memory, PRNG,
+ * CHR, sprites, splits, callbacks, all sound sources, and dropped data segments.
+ */
+static bytes_t builder_cart(int32_t tag) {
+    static const uint8_t bgm[] = {
+        'F', 'B', 'G', 'M', 1U, 0U, 1U, 0U, 12U, 0U, 0U, 0U, 0x05U, 0U, 0U, 0U, 24U, 0U, 0U, 0U,
+        29U, 0U, 0U, 0U, 0x82U, 7U, 60U, 67U, 0x80U, 0x82U, 5U, 48U, 0x81U, 0x80U,
+    };
+    static const uint8_t sfx[] = {
+        'F', 'S', 'F', 'X', 1U, 0U, 1U, 0U, 12U, 0U, 0U, 0U, 0x09U, 0U, 0U, 0U, 24U, 0U, 0U, 0U,
+        30U, 0U, 0U, 0U, 0x83U, 0x02U, 0x82U, 9U, 80U, 0x80U, 0x82U, 4U, 3U, 0x80U,
+    };
+    wb_t b;
+    wb_init(&b);
+    b.global_count = 2U;
+    b.table_elements = 3U;
+    uint8_t noise[2048];
+    uint32_t random = 7U + (uint32_t)tag;
+    for (size_t i = 0U; i < sizeof(noise); ++i) {
+        noise[i] = (uint8_t)test_random(&random);
+    }
+    wb_data(&b, 0x1000U, noise, sizeof(noise));
+    wb_data(&b, 0x2000U, bgm, sizeof(bgm));
+    wb_data(&b, 0x2100U, sfx, sizeof(sfx));
+
+    (void)wb_func(&b, "fes_init", "()");
+    (void)API(&b, "fes_chr_load_bank_2bpp", 0, 0x1000, 2048);
+    (void)API(&b, "fes_bg_write_tiles", 0, 0x1000, 960);
+    (void)API(&b, "fes_bg_write_tiles", 1, 0x1200, 960);
+    (void)API(&b, "fes_pal_set_bg", 0, 1, 2, 3);
+    (void)API(&b, "fes_pal_set_obj", 1, 17, 34, 51);
+    (void)API(&b, "fes_apu_dmc_write", 0, 0x1000, 2048);
+    (void)API(&b, "fes_bgm_load", 0x2000, (int)sizeof(bgm));
+    (void)API(&b, "fes_sfx_load_bank", 0x2100, (int)sizeof(sfx));
+    (void)API(&b, "fes_bgm_play", 0, 1);
+    (void)API(&b, "fes_raster_watch_scanline", 90, 1);
+    (void)API(&b, "fes_raster_watch_sprite0", 1);
+    (void)API(&b, "fes_raster_set_split", 2, 150, 300, 40);
+    wb_end(&b);
+
+    (void)wb_func(&b, "fes_update", "()");
+    /* global 0 += rand | 1; the scroll, a sprite, and a palette follow it. */
+    wb_global_get(&b, 0U);
+    wb_call(&b, "fes_rand_u32");
+    wb_op(&b, 0x6AU);
+    wb_global_set(&b, 0U);
+    wb_global_get(&b, 0U);
+    wb_const(&b, 16);
+    wb_op(&b, 0x75U); /* i32.shr_s */
+    wb_global_get(&b, 0U);
+    wb_const(&b, 20);
+    wb_op(&b, 0x75U);
+    wb_call(&b, "fes_bg_set_scroll");
+    wb_op(&b, WB_DROP);
+    wb_const(&b, 0);
+    for (int i = 0; i < 2; ++i) { /* x, y */
+        wb_call(&b, "fes_rand_u32");
+        wb_const(&b, 127);
+        wb_op(&b, 0x71U); /* i32.and */
+    }
+    wb_const(&b, 5);
+    wb_const(&b, 1);
+    wb_const(&b, 0);
+    wb_call(&b, "fes_spr_set");
+    wb_op(&b, WB_DROP);
+    for (int frame = 5; frame < 60; frame += 9) {
+        wb_if_frame(&b, frame);
+        wb_const(&b, 0x3000 + 4 * frame);
+        wb_const(&b, 1);
+        wb_op(&b, 0x40U); /* memory.grow */
+        wb_op(&b, 0U);
+        wb_store(&b);
+        wb_increment(&b, 0x10000U + 100U * (uint32_t)frame); /* In the first new page. */
+        (void)API(&b, "fes_sfx_play", 0, frame);
+        (void)API(&b, "fes_apu_dmc_play", 100 + frame, 0, 900, 2);
+        (void)API(&b, "fes_chr_map_1k", 1, frame % 7);
+        (void)API(&b, "fes_apu_pulse", 1, 300 + frame, 1, 0x45, 0x19B, 0x320);
+        wb_end(&b);
+    }
+    wb_end(&b);
+
+    (void)wb_func(&b, "fes_on_scanline", "(i)");
+    wb_increment(&b, 0x3100U);
+    wb_const(&b, 0x3100);
+    wb_load(&b);
+    wb_const(&b, 63);
+    wb_op(&b, 0x71U);
+    wb_call(&b, "fes_pal_set_backdrop");
+    wb_op(&b, WB_DROP);
+    wb_end(&b);
+    (void)wb_func(&b, "fes_on_sprite0_hit", "(ii)");
+    wb_global_get(&b, 1U);
+    wb_local_get(&b, 0U);
+    wb_op(&b, 0x6AU);
+    wb_global_set(&b, 1U);
+    wb_end(&b);
+    (void)wb_func(&b, "fes_on_dmc_finish", "()");
+    (void)API(&b, "fes_apu_dmc_play", 300, 100, 50, 0);
+    wb_end(&b);
+    bytes_t module = wb_build(&b);
+    wb_free(&b);
+    return module;
+}
+
+static fes_console_t* load(const bytes_t* module, bool dev_mode) {
+    fes_console_t* console = console_new(dev_mode);
+    if (fes_load_cartridge(console, module->data, module->size) != FES_OK) {
+        fprintf(stderr, "load failed: %s\n", fes_get_last_error(console));
+        exit(1);
+    }
+    return console;
+}
+
+static bytes_t save_state(fes_console_t* console) {
+    bytes_t state = {NULL, 0U, 0U};
+    state.size = fes_state_size(console);
+    state.capacity = state.size;
+    state.data = (uint8_t*)malloc(state.size);
+    REQUIRE(state.data != NULL);
+    size_t written = 0U;
+    CHECK_INT(fes_state_save(console, state.data, state.size, &written), FES_OK);
+    CHECK_INT(written, state.size);
+    return state;
+}
+
+static bool same_bytes(const bytes_t* a, const bytes_t* b) {
+    return a->size == b->size && memcmp(a->data, b->data, a->size) == 0;
+}
+
+/* Inputs depend on the frame alone, so that a replay sees the same ones. */
+static uint64_t step(fes_console_t* console) {
+    const uint32_t frame = (uint32_t)fes_get_frame_count(console);
+    CHECK_INT(fes_set_input(console, 0U, (uint8_t)(frame * 37U >> 3U)), FES_OK);
+    CHECK_INT(fes_set_input(console, 1U, (uint8_t)(frame * 11U >> 2U)), FES_OK);
+    console_step(console, 1U);
+    return hash_output(console);
+}
+
+static void check_determinism(const bytes_t* module) {
+    enum { FRAMES = 200, INTERVAL = 23 };
+    static uint64_t hashes[FRAMES];
+    bytes_t states[FRAMES / INTERVAL + 1];
+    size_t state_count = 0U;
+
+    fes_console_t* console = load(module, false);
+    const size_t size = fes_state_size(console);
+    uint32_t changes = 0U;
+    for (uint32_t i = 0U; i < FRAMES; ++i) {
+        if (i % INTERVAL == 0U) {
+            states[state_count++] = save_state(console);
+        }
+        hashes[i] = step(console);
+        changes += i > 0U && hashes[i] != hashes[i - 1U] ? 1U : 0U;
+        CHECK_INT(fes_state_size(console), size);
+    }
+    CHECK(changes > FRAMES / 2U); /* The cartridge must actually do something. */
+    bytes_t last = save_state(console);
+
+    /* Rewind to every state, latest first, in the same console and in a new one. */
+    fes_console_t* other = load(module, false);
+    fes_console_t* consoles[2] = {console, other};
+    for (size_t s = state_count; s-- > 0U;) {
+        for (size_t c = 0U; c < 2U; ++c) {
+            CHECK_INT(fes_state_load(consoles[c], states[s].data, states[s].size), FES_OK);
+            bytes_t again = save_state(consoles[c]);
+            CHECK(same_bytes(&again, &states[s]));
+            bytes_free(&again);
+            uint32_t differences = 0U;
+            for (uint32_t i = (uint32_t)s * INTERVAL; i < FRAMES; ++i) {
+                CHECK_INT(fes_get_frame_count(consoles[c]), i);
+                differences += step(consoles[c]) != hashes[i] ? 1U : 0U;
+            }
+            CHECK_INT(differences, 0);
+            again = save_state(consoles[c]);
+            CHECK(same_bytes(&again, &last));
+            bytes_free(&again);
+        }
+        bytes_free(&states[s]);
+    }
+    /* Power-on is deterministic, too. */
+    CHECK_INT(fes_reset(console), FES_OK);
+    uint32_t differences = 0U;
+    for (uint32_t i = 0U; i < FRAMES; ++i) {
+        differences += step(console) != hashes[i] ? 1U : 0U;
+    }
+    CHECK_INT(differences, 0);
+    bytes_free(&last);
+    fes_destroy(console);
+    fes_destroy(other);
+}
+
+static void test_determinism(void) {
+    bytes_t module = builder_cart(0);
+    check_determinism(&module);
+    bytes_free(&module);
+}
+
+static void test_memory_size(void) {
+    bytes_t module = builder_cart(0);
+    fes_console_t* console = load(&module, false);
+    fes_debug_system_t system;
+    bytes_t small = save_state(console);
+    console_step(console, 60U);
+    CHECK(fes_debug_get_system(console, &system));
+    CHECK_INT(system.memory_pages, 8);
+    CHECK_INT(peek(console, 0x10000U + 500U), 1);
+    bytes_t large = save_state(console);
+
+    CHECK_INT(fes_state_load(console, small.data, small.size), FES_OK);
+    CHECK(fes_debug_get_system(console, &system));
+    CHECK_INT(system.memory_pages, 1);
+    uint8_t byte;
+    CHECK(!fes_debug_read_memory(console, 0x10000U, &byte, 1U));
+    console_step(console, 6U); /* The page that comes back is zeroed: the counter is 1 again. */
+    CHECK_INT(peek(console, 0x10000U + 500U), 1);
+    CHECK_INT(fes_state_load(console, large.data, large.size), FES_OK);
+    CHECK(fes_debug_get_system(console, &system));
+    CHECK_INT(system.memory_pages, 8);
+    CHECK_INT(fes_get_frame_count(console), 60);
+    bytes_free(&small);
+    bytes_free(&large);
+    bytes_free(&module);
+    fes_destroy(console);
+}
+
+/* An empty span at the old end must work even when there are no pages. Keep the
+ * return value on the operand stack until the guest has memory to store it in. */
+static void test_memory_edges(void) {
+    static const uint8_t zeros[FES_WASM_PAGE_BYTES] = {0};
+    static const uint32_t initial[] = {0U, FES_WASM_MAX_PAGES - 1U};
+    for (size_t i = 0U; i < 2U; ++i) {
+        const uint32_t pages = initial[i];
+        const int32_t end = (int32_t)(pages * FES_WASM_PAGE_BYTES);
+        wb_t b;
+        wb_init(&b);
+        b.min_pages = pages;
+        wb_empty(&b, "fes_init");
+        (void)wb_func(&b, "fes_update", "()");
+        wb_const(&b, 0);
+        wb_const(&b, 0);
+        wb_const(&b, end);
+        wb_const(&b, 0);
+        wb_call(&b, "fes_save_write");
+        wb_const(&b, 4);
+        wb_const(&b, 1);
+        wb_op(&b, 0x40U); /* memory.grow */
+        wb_op(&b, 0U);
+        wb_store(&b); /* old page count */
+        wb_store(&b); /* status */
+        wb_increment(&b, (uint32_t)end + FES_WASM_PAGE_BYTES - 4U);
+        wb_end(&b);
+        fes_console_t* console = console_new(false);
+        console_load(console, &b);
+        bytes_t before = save_state(console);
+        bytes_t grown = {0};
+        for (int pass = 0; pass < 2; ++pass) {
+            uint8_t byte = 0U;
+            CHECK(fes_debug_read_memory(console, (uint32_t)end, &byte, 0U));
+            CHECK(!fes_debug_read_memory(console, (uint32_t)end + 1U, &byte, 0U));
+            CHECK(!fes_debug_read_memory(console, (uint32_t)end, &byte, 1U));
+            bytes_t again = save_state(console);
+            CHECK(same_bytes(&again, &before));
+            REQUIRE(again.size >= FES_WASM_MAX_PAGES * FES_WASM_PAGE_BYTES);
+            for (size_t k = 1U; k <= FES_WASM_MAX_PAGES - pages; ++k) {
+                CHECK(memcmp(again.data + again.size - k * sizeof(zeros), zeros, sizeof(zeros)) == 0);
+            }
+            bytes_free(&again);
+            console_step(console, 1U);
+            CHECK_INT(peek(console, 0U), FES_OK);
+            CHECK_INT(peek(console, 4U), pages);
+            CHECK_INT(peek(console, (uint32_t)end + FES_WASM_PAGE_BYTES - 4U), 1);
+            CHECK_INT(fes_state_size(console), before.size);
+            if (pass == 0) {
+                grown = save_state(console);
+                CHECK_INT(fes_state_load(console, before.data, before.size), FES_OK);
+            } else {
+                again = save_state(console);
+                CHECK(same_bytes(&again, &grown));
+                bytes_free(&again);
+            }
+        }
+        bytes_free(&before);
+        bytes_free(&grown);
+        fes_destroy(console);
+    }
+}
+
+static void test_external_inputs(void) {
+    wb_t b;
+    wb_init(&b);
+    wb_empty(&b, "fes_init");
+    (void)wb_func(&b, "fes_update", "()");
+    const uint32_t read = API(&b, "fes_save_read", 0, 0, 1);
+    const uint32_t held = API(&b, "fes_btn_held", 0);
+    const uint32_t pressed = API(&b, "fes_btn_pressed", 0);
+    const uint32_t released = API(&b, "fes_btn_released", 0);
+    wb_end(&b);
+    fes_console_t* console = console_new(false);
+    console_load(console, &b);
+    CHECK_INT(fes_save_import(console, "A", 1U), FES_OK);
+    CHECK_INT(fes_set_input(console, 0U, FES_BTN_A), FES_OK);
+    console_step(console, 1U);
+    bytes_t state = save_state(console);
+    CHECK_INT(fes_save_import(console, "B", 1U), FES_OK);
+    CHECK_INT(fes_set_input(console, 0U, FES_BTN_B), FES_OK);
+    console_step(console, 1U);
+    CHECK_INT(fes_state_load(console, state.data, state.size), FES_OK);
+    CHECK_INT(peek(console, 0U), 'A'); /* Guest RAM rewinds, SRAM and pending input do not. */
+    console_step(console, 1U);
+    CHECK_INT(result(console, read), 1);
+    CHECK_INT(peek(console, 0U), 'B');
+    CHECK_INT(result(console, held), FES_BTN_B);
+    CHECK_INT(result(console, pressed), FES_BTN_B);
+    CHECK_INT(result(console, released), FES_BTN_A);
+    bytes_free(&state);
+    fes_destroy(console);
+}
+
+static void put_crc(bytes_t* state) {
+    memset(state->data + 56U, 0, 4U);
+    const uint32_t crc = fes_crc32(0U, state->data, state->size);
+    for (uint32_t i = 0U; i < 4U; ++i) {
+        state->data[56U + i] = (uint8_t)(crc >> (8U * i));
+    }
+}
+
+/* Loading `state` must fail with `status` and change nothing. */
+static void expect_refused(
+    fes_console_t* console,
+    const uint8_t* data,
+    size_t size,
+    fes_status_t status,
+    const bytes_t* before
+) {
+    CHECK_INT(fes_state_load(console, data, size), status);
+    CHECK(fes_get_last_error(console)[0] != '\0');
+    bytes_t after = save_state(console);
+    CHECK(same_bytes(&after, before));
+    bytes_free(&after);
+}
+
+static void test_refused_states(void) {
+    bytes_t module = builder_cart(0);
+    bytes_t other_module = builder_cart(1);
+    fes_console_t* console = load(&module, false);
+    fes_console_t* twin = load(&module, false);
+    fes_console_t* other = load(&other_module, false);
+    console_step(console, 20U);
+    bytes_t state = save_state(console);
+    console_step(console, 15U);
+    console_step(twin, 35U);
+    bytes_t before = save_state(console);
+
+    CHECK_INT(fes_state_load(console, NULL, 0U), FES_ERR_INVALID_ARG);
+    expect_refused(console, state.data, 0U, FES_ERR_BAD_FORMAT, &before);
+    expect_refused(console, state.data, 95U, FES_ERR_BAD_FORMAT, &before);
+    expect_refused(console, state.data, state.size - 1U, FES_ERR_BAD_FORMAT, &before);
+    expect_refused(console, module.data, module.size, FES_ERR_BAD_FORMAT, &before);
+    bytes_t foreign = save_state(other);
+    expect_refused(console, foreign.data, foreign.size, FES_ERR_MISMATCH, &before);
+    bytes_free(&foreign);
+
+    /* Single damaged bytes: all of the header, and samples of the rest. */
+    for (size_t at = 0U; at < state.size; at += at < 200U ? 1U : 40009U) {
+        state.data[at] ^= 0x01U;
+        const fes_status_t status = fes_state_load(console, state.data, state.size);
+        CHECK(status == FES_ERR_BAD_FORMAT || (at >= 8U && at < 12U && status == FES_ERR_UNSUPPORTED));
+        state.data[at] ^= 0x01U;
+    }
+    bytes_t after = save_state(console);
+    CHECK(same_bytes(&after, &before));
+    bytes_free(&after);
+
+    /* Well-formed envelopes around impossible contents. */
+    static const struct {
+        size_t offset;
+        uint8_t value;
+    } damages[] = {
+        {16U, 0xFFU},                          /* total size */
+        {60U, 1U},                             /* reserved */
+        {64U, 0U},                             /* core size */
+        {FES_STATE_VIDEO, 64U},                /* backdrop */
+        {FES_STATE_VIDEO + 33U, 0xFFU},        /* mask */
+        {FES_STATE_VIDEO + 35U, 3U},           /* mirroring */
+        {FES_STATE_VIDEO + 40U, 0xFFU},        /* scroll */
+    };
+    for (size_t i = 0U; i < sizeof(damages) / sizeof(damages[0]); ++i) {
+        const uint8_t old = state.data[damages[i].offset];
+        state.data[damages[i].offset] = damages[i].value;
+        put_crc(&state);
+        expect_refused(console, state.data, state.size, FES_ERR_BAD_FORMAT, &before);
+        state.data[damages[i].offset] = old;
+    }
+    /* The refusals had no hidden effect: both consoles still agree on what comes next. */
+    for (uint32_t i = 0U; i < 30U; ++i) {
+        console_step(console, 1U);
+        console_step(twin, 1U);
+        CHECK(hash_output(console) == hash_output(twin));
+    }
+
+    /* Trailing bytes are allowed, as front ends round sizes up. */
+    put_crc(&state);
+    bytes_u8(&state, 0xAAU);
+    CHECK_INT(fes_state_load(console, state.data, state.size), FES_OK);
+    CHECK_INT(fes_get_frame_count(console), 20);
+    size_t written;
+    CHECK_INT(
+        fes_state_save(console, state.data, fes_state_size(console) - 1U, &written),
+        FES_ERR_BUFFER_TOO_SMALL
+    );
+    fes_unload_cartridge(console);
+    CHECK_INT(fes_state_size(console), 0);
+    CHECK_INT(
+        fes_state_save(console, state.data, state.size, &written), FES_ERR_NO_CARTRIDGE
+    );
+    CHECK_INT(fes_state_load(console, state.data, state.size), FES_ERR_NO_CARTRIDGE);
+
+    bytes_free(&state);
+    bytes_free(&before);
+    bytes_free(&module);
+    bytes_free(&other_module);
+    fes_destroy(console);
+    fes_destroy(twin);
+    fes_destroy(other);
+}
+
+/*
+ * Hostile states with a correct CRC: each is refused without a trace or loads into a console that
+ * keeps working. The sanitizers check the rest.
+ */
+static void test_hostile_states(void) {
+    bytes_t module = builder_cart(0);
+    fes_console_t* console = load(&module, false);
+    console_step(console, 24U);
+    bytes_t good = save_state(console);
+    bytes_t bad = {NULL, 0U, 0U};
+    bytes_add(&bad, good.data, good.size);
+    /* The interesting parts: everything but the bulk of CHR, sound banks, and linear memory. */
+    uint64_t sizes[3];
+    for (size_t i = 0U; i < 3U; ++i) {
+        sizes[i] = 0U;
+        for (size_t j = 0U; j < 8U; ++j) {
+            sizes[i] |= (uint64_t)good.data[64U + 8U * i + j] << (8U * j);
+        }
+    }
+    const size_t core_end = 96U + (size_t)sizes[0];
+    const size_t mojo_end = core_end + (size_t)sizes[1];
+    const struct {
+        size_t begin;
+        size_t end;
+    } ranges[] = {
+        {64U, 96U},
+        {96U, FES_STATE_VIDEO + 3400U}, /* Registers. */
+        {core_end - 4096U - 1500U, core_end - 4096U}, /* Sound driver. */
+        {core_end, core_end + 400U},
+        {mojo_end - 6000U, mojo_end},
+        {mojo_end, mojo_end + 80U}, /* Page counts, globals, table. */
+    };
+    uint32_t random = 0xBADC0DEU;
+    int accepted = 0;
+    enum { ROUNDS = 400 };
+    for (int i = 0; i < ROUNDS; ++i) {
+        const size_t r = test_random(&random) % (sizeof(ranges) / sizeof(ranges[0]));
+        const size_t at = ranges[r].begin + test_random(&random) % (ranges[r].end - ranges[r].begin);
+        bad.data[at] = (uint8_t)test_random(&random);
+        put_crc(&bad);
+        if (fes_state_load(console, bad.data, bad.size) == FES_OK) {
+            ++accepted;
+            for (int frame = 0; frame < 2 && fes_step_frame(console) == FES_OK; ++frame) {
+            }
+        } else {
+            CHECK(!fes_is_faulted(console));
+        }
+        CHECK_INT(fes_state_load(console, good.data, good.size), FES_OK);
+        bad.data[at] = good.data[at];
+    }
+    CHECK(accepted > 0 && accepted < ROUNDS);
+    bytes_t after = save_state(console);
+    CHECK(same_bytes(&after, &good));
+    bytes_free(&after);
+    bytes_free(&good);
+    bytes_free(&bad);
+    bytes_free(&module);
+    fes_destroy(console);
+}
+
+static void test_crash_recovery(void) {
+    wb_t b;
+    wb_init(&b);
+    wb_empty(&b, "fes_init");
+    (void)wb_func(&b, "fes_update", "()");
+    wb_increment(&b, 0U);
+    wb_if_frame(&b, 5);
+    wb_op(&b, WB_UNREACHABLE);
+    wb_end(&b);
+    wb_end(&b);
+    fes_console_t* console = console_new(false);
+    console_load(console, &b);
+    console_step(console, 3U);
+    bytes_t state = save_state(console);
+    console_step(console, 2U);
+    CHECK_INT(fes_step_frame(console), FES_ERR_TRAP);
+    size_t written;
+    CHECK_INT(fes_state_save(console, state.data, state.size, &written), FES_ERR_TRAP);
+    CHECK_INT(fes_state_load(console, state.data, state.size), FES_OK);
+    CHECK(!fes_is_faulted(console));
+    console_step(console, 2U);
+    CHECK_INT(peek(console, 0U), 5);
+    CHECK_INT(fes_step_frame(console), FES_ERR_TRAP);
+    bytes_free(&state);
+    fes_destroy(console);
+}
+
+/* Developer mode may exceed the fixed size; normal mode must not accept the result. */
+static void test_dev_mode(void) {
+    wb_t b;
+    wb_init(&b);
+    wb_empty(&b, "fes_init");
+    (void)wb_func(&b, "fes_update", "()");
+    wb_if_frame(&b, 1);
+    wb_const(&b, 0);
+    wb_const(&b, 40);
+    wb_op(&b, 0x40U);
+    wb_op(&b, 0U);
+    wb_store(&b);
+    (void)API(&b, "fes_chr_map_1k", 0, 300);
+    wb_end(&b);
+    wb_end(&b);
+    bytes_t module = wb_build(&b);
+    wb_free(&b);
+    fes_console_t* dev = load(&module, true);
+    fes_console_t* normal = load(&module, false);
+    console_step(dev, 1U);
+    bytes_t small = save_state(dev);
+    CHECK_INT(small.size, fes_state_size(normal));
+    console_step(dev, 1U);
+    bytes_t large = save_state(dev);
+    CHECK_INT(large.size - small.size, 9 * 65536 + 45 * 1024);
+
+    CHECK_INT(fes_state_load(normal, large.data, large.size), FES_ERR_BAD_FORMAT);
+    CHECK_INT(fes_state_load(normal, small.data, small.size), FES_OK);
+    CHECK_INT(fes_state_load(dev, small.data, small.size), FES_OK);
+    CHECK_INT(fes_state_size(dev), small.size);
+    CHECK_INT(fes_state_load(dev, large.data, large.size), FES_OK);
+    bytes_t again = save_state(dev);
+    CHECK(same_bytes(&again, &large));
+    bytes_free(&again);
+    bytes_free(&small);
+    bytes_free(&large);
+    bytes_free(&module);
+    fes_destroy(dev);
+    fes_destroy(normal);
+}
+
+static size_t section_size(const bytes_t* state, size_t index) {
+    fes_reader_t reader = {state->data, state->size, 64U + 8U * index, true};
+    const uint64_t size = fes_get_u64(&reader);
+    REQUIRE(reader.ok && size <= state->size);
+    return (size_t)size;
+}
+
+/* The pre-fix v1 format lacked next_sweep in each of 45 streams. All player
+ * records are zero at power-on, so removing 45 zero bytes reproduces that layout. */
+static void test_old_audio_layout(void) {
+    wb_t b;
+    wb_init(&b);
+    wb_empty(&b, "fes_init");
+    wb_empty(&b, "fes_update");
+    fes_console_t* console = console_new(false);
+    console_load(console, &b);
+    bytes_t old = save_state(console);
+    const size_t core_size = section_size(&old, 0U);
+    const size_t end = 96U + core_size;
+    const size_t removed = 9U * 5U;
+    REQUIRE(end >= removed && end <= old.size);
+    memmove(old.data + end - removed, old.data + end, old.size - end);
+    old.size -= removed;
+    fes_writer_t header = {old.data, 16U};
+    fes_put_u64(&header, old.size);
+    header.pos = 64U;
+    fes_put_u64(&header, core_size - removed);
+    put_crc(&old);
+    console_step(console, 1U);
+    bytes_t before = save_state(console);
+    expect_refused(console, old.data, old.size, FES_ERR_BAD_FORMAT, &before);
+    bytes_free(&before);
+    bytes_free(&old);
+    fes_destroy(console);
+}
+
+/* MOJO-8 refuses its section last, when the larger CHR pool has already been allocated. */
+static void test_refused_growth(void) {
+    static const uint8_t bad_pixels[64] = {4U};
+    wb_t b;
+    wb_init(&b);
+    wb_data(&b, 0U, bad_pixels, sizeof(bad_pixels));
+    (void)wb_func(&b, "fes_init", "()");
+    (void)API(&b, "fes_apu_pulse", 0, 253, 2, 0x1F, 0, 0);
+    wb_end(&b);
+    (void)wb_func(&b, "fes_update", "()");
+    wb_if_frame(&b, 0);
+    /* Invalid pixels do not create banks either. */
+    const uint32_t bank = API(&b, "fes_chr_load_bank_indexed", 400, 0, 64);
+    const uint32_t tile = API(&b, "fes_chr_set_tile", 400, 0, 0, 64);
+    wb_end(&b);
+    wb_if_frame(&b, 1);
+    (void)API(&b, "fes_chr_map_1k", 0, 300);
+    (void)API(&b, "fes_pal_set_backdrop", 23);
+    wb_const(&b, 1);
+    wb_op(&b, 0x40U); /* memory.grow: a second allocation to discard on refusal */
+    wb_op(&b, 0U);
+    wb_op(&b, WB_DROP);
+    wb_end(&b);
+    wb_end(&b);
+    fes_console_t* console = console_new(true);
+    console_load(console, &b);
+    const size_t size = fes_state_size(console);
+    console_step(console, 1U);
+    CHECK_INT(result(console, bank), FES_ERR_OUT_OF_RANGE);
+    CHECK_INT(result(console, tile), FES_ERR_OUT_OF_RANGE);
+    CHECK_INT(fes_state_size(console), size);
+    bytes_t small = save_state(console);
+    console_step(console, 1U);
+    bytes_t large = save_state(console);
+    CHECK_INT(large.size - size, 45 * 1024);
+    static uint8_t pixels[FES_SCREEN_WIDTH * FES_SCREEN_HEIGHT];
+    static int16_t pcm[2U * FES_AUDIO_FRAMES_PER_STEP];
+    CHECK(pcm_swing(console) > 0);
+    memcpy(pixels, fes_get_framebuffer_indices(console), sizeof(pixels));
+    memcpy(pcm, fes_get_audio_pcm(console, NULL), sizeof(pcm));
+    CHECK_INT(fes_state_load(console, small.data, small.size), FES_OK);
+
+    const size_t mojo = 96U + section_size(&large, 0U);
+    large.data[mojo + section_size(&large, 1U) - 1U] ^= 1U;
+    put_crc(&large);
+    expect_refused(console, large.data, large.size, FES_ERR_BAD_FORMAT, &small);
+    static fes_debug_video_t video;
+    CHECK(fes_debug_get_video(console, &video));
+    CHECK_INT(video.chr_bank_count, FES_CHR_BANK_COUNT);
+    CHECK_INT(fes_state_size(console), small.size);
+    console_step(console, 1U);
+    CHECK(memcmp(pixels, fes_get_framebuffer_indices(console), sizeof(pixels)) == 0);
+    CHECK(memcmp(pcm, fes_get_audio_pcm(console, NULL), sizeof(pcm)) == 0);
+    bytes_free(&small);
+    bytes_free(&large);
+    fes_destroy(console);
+}
+
+/* The sound driver's position must be one that playing the bank could have reached. */
+static void test_audio_values(void) {
+    bytes_t module = builder_cart(0);
+    fes_console_t* console = load(&module, false);
+    console_step(console, 3U);
+    bytes_t state = save_state(console);
+    /* Song 0 plays on pulse 1 and the triangle; its record is the last one of the core section. */
+    enum { STREAM = 27, PLAYER = 9 + 5 * STREAM, TAIL = 1 + 4 + 1 + 4096 };
+    const size_t bgm = 96U + section_size(&state, 0U) - TAIL - PLAYER;
+    const size_t pulse = bgm + 9U;
+    static const struct {
+        size_t offset;
+        uint8_t before;
+        uint8_t after;
+        fes_status_t status;
+    } changes[] = {
+        {3U, 0U, 1U, FES_ERR_BAD_FORMAT},              /* Song number. */
+        {9U + 5U, 7U, 0U, FES_ERR_BAD_FORMAT},         /* Note length. */
+        {9U + 14U, 1U, 8U, FES_ERR_BAD_FORMAT},        /* Period above 2047. */
+        {9U + 19U, 27U, 26U, FES_OK},                  /* Position: the first note, */
+        {9U + 19U, 27U, 25U, FES_ERR_BAD_FORMAT},      /* the argument of LENGTH, */
+        {9U + 19U, 27U, 29U, FES_ERR_BAD_FORMAT},      /* past the end. */
+        {9U + STREAM, 0U, 1U, FES_ERR_BAD_FORMAT},     /* A channel the song does not use. */
+    };
+    CHECK_INT(state.data[pulse], 1);
+    for (size_t i = 0U; i < sizeof(changes) / sizeof(changes[0]); ++i) {
+        uint8_t* byte = &state.data[bgm + changes[i].offset];
+        CHECK_INT(*byte, changes[i].before);
+        *byte = changes[i].after;
+        put_crc(&state);
+        if (fes_state_load(console, state.data, state.size) != changes[i].status) {
+            fprintf(stderr, "change %zu\n", i);
+            CHECK(false);
+        }
+        *byte = changes[i].before;
+    }
+    bytes_free(&state);
+    bytes_free(&module);
+    fes_destroy(console);
+}
+
+/* Globals of every type, tables that grow, and segments that are dropped. */
+static void test_vm_values(void) {
+    static const uint8_t tables[] = {
+        2U, 0x70U, 1U, 2U, 5U, /* funcref, 2..5 elements */
+        0x6FU, 0U, 1U,         /* externref, 1 element */
+    };
+    static const uint8_t globals[] = {
+        6U,
+        0x7EU, 1U, 0x42U, 0x7BU, WB_END,   /* mutable i64 -5 */
+        0x7EU, 0U, 0x42U, 7U, WB_END,      /* constant i64 7 */
+        0x7FU, 0U, 0x41U, 9U, WB_END,      /* constant i32 9 */
+        0x70U, 1U, 0xD0U, 0x70U, WB_END,   /* mutable funcref, null */
+        0x6FU, 1U, 0xD0U, 0x6FU, WB_END,   /* mutable externref, null */
+        0x7CU, 1U, 0x44U, 1U, 2U, 3U, 4U, 5U, 6U, 7U, 8U, WB_END, /* mutable f64 */
+    };
+    static const uint8_t elements[] = {
+        4U,
+        1U, 0U, 1U, 1U,                                       /* passive: function 1 */
+        4U, 0x41U, 0U, WB_END, 1U, 0xD0U, 0x70U, WB_END,       /* active: ref.null func */
+        6U, 1U, 0x41U, 0U, WB_END, 0x6FU, 1U, 0xD0U, 0x6FU, WB_END, /* active: ref.null extern */
+        3U, 0U, 1U, 1U,                                       /* declarative: function 1 */
+    };
+    static const uint8_t data_count[] = {2U};
+    static const uint8_t data[] = {2U, 0U, 0x41U, 0U, WB_END, 1U, 'a', 1U, 2U, 'b', 'c'};
+    static const uint8_t frame0[] = {
+        0xD2U, 1U, 0x24U, 3U,             /* global 3 = function 1 */
+        0x41U, 0U, 0x23U, 3U, 0x26U, 0U, /* table.set 0[0] = global 3 */
+        0xD2U, 1U, 0x41U, 2U, 0xFCU, 15U, 0U, WB_DROP, /* table.grow 0 by 2 */
+        0x23U, 0U, 0x42U, 1U, 0x7DU, 0x24U, 0U,        /* global 0 -= 1 */
+    };
+    static const uint8_t frame1[] = {
+        0x41U, 1U, 0x41U, 0U, 0x41U, 1U, 0xFCU, 12U, 0U, 0U, /* table.init 0 from segment 0 */
+        0xFCU, 13U, 0U,                                      /* elem.drop 0 */
+        0x41U, 32U, 0x41U, 0U, 0x41U, 2U, 0xFCU, 8U, 1U, 0U, /* memory.init from segment 1 */
+        0xFCU, 9U, 1U,                                       /* data.drop 1 */
+    };
+    wb_t b;
+    wb_init(&b);
+    wb_import(&b, "fes", "fes_frame_count", "()I");
+    (void)wb_func(&b, "fes_init", "()"); /* Function and type 1. */
+    wb_increment(&b, 8U);
+    wb_end(&b);
+    (void)wb_func(&b, "fes_update", "()");
+    bytes_t* code = &b.funcs[b.func_count - 1U].code;
+    wb_if_frame(&b, 0);
+    bytes_add(code, frame0, sizeof(frame0));
+    wb_end(&b);
+    wb_if_frame(&b, 1);
+    bytes_add(code, frame1, sizeof(frame1));
+    wb_end(&b);
+    wb_if_frame(&b, 2);
+    for (int32_t i = 0; i < 4; ++i) { /* table.set, table.init, and both grown slots */
+        wb_const(&b, i);
+        wb_op(&b, 0x11U); /* call_indirect */
+        wb_op(&b, 1U);
+        wb_op(&b, 0U);
+    }
+    wb_end(&b);
+    wb_end(&b);
+    bytes_add(&b.raw[4], tables, sizeof(tables));
+    bytes_add(&b.raw[6], globals, sizeof(globals));
+    bytes_add(&b.raw[9], elements, sizeof(elements));
+    bytes_add(&b.raw[11], data, sizeof(data));
+    bytes_add(&b.raw[12], data_count, sizeof(data_count));
+    fes_console_t* console = console_new(false);
+    console_load(console, &b);
+
+    bytes_t states[3];
+    for (size_t i = 0U; i < 3U; ++i) {
+        states[i] = save_state(console);
+        console_step(console, 1U);
+    }
+    /* Forwards and backwards: grown tables shrink again, and dropped segments come back. */
+    static const size_t order[] = {0U, 2U, 1U, 0U};
+    for (size_t i = 0U; i < 4U; ++i) {
+        CHECK_INT(fes_state_load(console, states[order[i]].data, states[order[i]].size), FES_OK);
+        for (size_t k = order[i]; k < 3U; ++k) {
+            bytes_t again = save_state(console);
+            CHECK(same_bytes(&again, &states[k]));
+            bytes_free(&again);
+            console_step(console, 1U);
+        }
+        CHECK_INT(peek(console, 8U), 5);
+        CHECK_INT(peek(console, 32U), 'b' + 256 * 'c');
+    }
+    /* What the VM section holds besides linear memory, after 12 bytes of sizes. */
+    bytes_t* state = &states[2];
+    const size_t aux = 96U + section_size(state, 0U) + section_size(state, 1U) + 12U;
+    static const uint8_t minus_six[8] = {0xFAU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU};
+    CHECK(memcmp(state->data + aux, minus_six, sizeof(minus_six)) == 0);
+    static const struct {
+        size_t offset;
+        uint8_t before;
+        uint8_t after;
+        fes_status_t status;
+    } changes[] = {
+        {0U, 0xFAU, 0x55U, FES_OK},         /* Mutable i64. */
+        {8U, 7U, 8U, FES_ERR_BAD_FORMAT},   /* Constant i64. */
+        {16U, 9U, 8U, FES_ERR_BAD_FORMAT},  /* Constant i32. */
+        {20U, 1U, 2U, FES_OK},              /* funcref: function 2 exists, */
+        {20U, 1U, 3U, FES_ERR_BAD_FORMAT},  /* function 3 does not. */
+        {24U, 0xFFU, 5U, FES_ERR_BAD_FORMAT}, /* externref: there are no host objects. */
+        {28U, 1U, 0xFFU, FES_OK},           /* Mutable f64. */
+        {36U, 4U, 1U, FES_ERR_BAD_FORMAT},  /* Table size below the declared minimum, */
+        {36U, 4U, 6U, FES_ERR_BAD_FORMAT},  /* above the maximum. */
+        {44U, 1U, 3U, FES_ERR_BAD_FORMAT},  /* Table element. */
+        {56U, 0xFFU, 1U, FES_ERR_BAD_FORMAT}, /* Element past the end of the table. */
+        {68U, 1U, 0U, FES_ERR_BAD_FORMAT},  /* Active data segment. */
+        {69U, 1U, 0U, FES_OK},              /* Passive data segment. */
+        {70U, 1U, 0U, FES_OK},              /* Passive element segment, */
+        {71U, 1U, 0U, FES_ERR_BAD_FORMAT},  /* active, */
+        {73U, 1U, 0U, FES_ERR_BAD_FORMAT},  /* declarative. */
+        {73U, 1U, 2U, FES_ERR_BAD_FORMAT},
+    };
+    for (size_t i = 0U; i < sizeof(changes) / sizeof(changes[0]); ++i) {
+        uint8_t* byte = &state->data[aux + changes[i].offset];
+        CHECK_INT(*byte, changes[i].before);
+        *byte = changes[i].after;
+        put_crc(state);
+        if (fes_state_load(console, state->data, state->size) != changes[i].status) {
+            fprintf(stderr, "change %zu\n", i);
+            CHECK(false);
+        }
+        *byte = changes[i].before;
+    }
+    for (size_t i = 0U; i < 3U; ++i) {
+        bytes_free(&states[i]);
+    }
+    fes_destroy(console);
+}
+
+int main(int argc, char** argv) {
+    if (argc > 1) {
+        /* Only the determinism test, with a cartridge file. */
+        bytes_t module = read_file(argv[1]);
+        check_determinism(&module);
+        bytes_free(&module);
+        printf("%s\n", argv[1]);
+        return test_finish();
+    }
+    RUN(test_determinism);
+    RUN(test_memory_size);
+    RUN(test_memory_edges);
+    RUN(test_external_inputs);
+    RUN(test_refused_states);
+    RUN(test_hostile_states);
+    RUN(test_crash_recovery);
+    RUN(test_dev_mode);
+    RUN(test_old_audio_layout);
+    RUN(test_refused_growth);
+    RUN(test_vm_values);
+    RUN(test_audio_values);
+    return test_finish();
+}
