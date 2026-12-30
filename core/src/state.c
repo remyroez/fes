@@ -17,8 +17,11 @@
  *   80   u64    size of the VM section     (vm_wamr.c)
  *   88   u64    reserved, 0
  *   96   the three sections
+ *
+ * Version 2 dropped the copies of the PPU registers, VRAM, and DMC level from the core section, which
+ * the MOJO-8 section has anyway. Version 1 is not accepted.
  */
-#define FES_STATE_VERSION 1U
+#define FES_STATE_VERSION 2U
 #define FES_STATE_HEADER_BYTES 96U
 #define FES_STATE_CRC_OFFSET 56U
 
@@ -260,6 +263,10 @@ fes_status_t fes_state_load(fes_console_t* console, const void* data, size_t siz
     fes_video_apply_state(console, &core->video);
     core->audio.mojo = console->mojo;
     console->audio = core->audio;
+    /* Like the CHR banks: the copy that FES keeps wins if the two sections disagree. */
+    (void)mojo8_audio_dmc_write_memory(
+        console->mojo, 0U, console->audio.dmc_memory, sizeof(console->audio.dmc_memory)
+    );
     console->faulted = false;
     console->error.text[0] = '\0';
     console->pcm_history_pos = 0U;

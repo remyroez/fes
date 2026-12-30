@@ -4,7 +4,7 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     mojo-8 = {
-      url = "github:remyroez/mojo-8/b9ebb7d089f1415db63aa667a1682beb6be5e78d";
+      url = "github:remyroez/mojo-8/v0.1.1";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };

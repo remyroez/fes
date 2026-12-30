@@ -1,5 +1,6 @@
 /* fes_sound_preview_t: sounds without a console, and exactly like on one. */
 
+#include "internal.h"
 #include "sound_banks.h"
 #include "test_util.h"
 
@@ -107,6 +108,33 @@ static void test_same_as_console(void) {
     }
     bytes_free(&sfx);
     bytes_free(&bgm);
+}
+
+/* The preview has the console's APU but no PPU: MOJO-8 allocates nothing for one. */
+static void test_audio_only(void) {
+    fes_sound_preview_t* preview = preview_new(NULL, NULL);
+    fes_console_t* console = console_new(false);
+    CHECK(mojo8_video_is_enabled(console->mojo));
+    CHECK(!mojo8_video_is_enabled(preview->mojo));
+    uint16_t width = 1U;
+    uint16_t height = 1U;
+    CHECK_INT(mojo8_video_get_size(preview->mojo, &width, &height), MOJO8_OK);
+    CHECK_INT(width, 0);
+    CHECK_INT(height, 0);
+    CHECK_INT(mojo8_video_set_backdrop_color(preview->mojo, 1U), MOJO8_ERR_INVALID_CONFIG);
+
+    const mojo8_config_t* config = mojo8_get_config(preview->mojo);
+    const mojo8_config_t* full = mojo8_get_config(console->mojo);
+    CHECK(config->video.on_scanline == NULL && config->video.on_sprite0_hit == NULL);
+    CHECK(config->audio.on_dmc_finish == NULL);
+    CHECK_INT(config->audio.sample_rate, full->audio.sample_rate);
+    CHECK_INT(config->audio.clock_hz, full->audio.clock_hz);
+    CHECK_INT(config->audio.dmc_memory_bytes, full->audio.dmc_memory_bytes);
+    /* Without VRAM, a state is little more than the DMC memory. */
+    CHECK(mojo8_state_size(preview->mojo) < FES_DMC_MEMORY_BYTES + 512U);
+    CHECK(mojo8_state_size(console->mojo) > 32768U);
+    fes_sound_preview_destroy(preview);
+    fes_destroy(console);
 }
 
 static void test_playing(void) {
@@ -224,6 +252,7 @@ static void test_invalid_input(void) {
 }
 
 int main(void) {
+    RUN(test_audio_only);
     RUN(test_same_as_console);
     RUN(test_playing);
     RUN(test_dmc_memory);

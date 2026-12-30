@@ -1,5 +1,7 @@
 #include "debug_ui.hpp"
 
+#include "apu_view.hpp"
+
 #include <imgui.h>
 
 #include <algorithm>
@@ -121,55 +123,6 @@ const char* owner_name(fes_apu_owner_t owner) {
     }
 }
 
-// The pitch of a channel in Hz. For noise and DMC, the rate of the shift register or sample bits.
-double channel_frequency(std::size_t channel, std::uint32_t period) {
-    constexpr double kClock = FES_AUDIO_CLOCK_HZ;
-    switch (channel) {
-    case FES_APU_PULSE1:
-    case FES_APU_PULSE2:
-        return kClock / (16.0 * (period + 1U));
-    case FES_APU_TRIANGLE:
-        return kClock / (32.0 * (period + 1U));
-    default:
-        return period == 0U ? 0.0 : kClock / period;
-    }
-}
-
-std::string channel_details(std::size_t channel, const fes_debug_channel_t& state) {
-    static constexpr std::array<const char*, 4> kDuties = {"12.5%", "25%", "50%", "75%"};
-    std::array<char, 128> buffer{};
-    const unsigned volume = state.vol_env & 0x0FU;
-    const char* envelope = (state.vol_env & 0x10U) != 0U ? "volume" : "decay";
-    switch (channel) {
-    case FES_APU_PULSE1:
-    case FES_APU_PULSE2:
-        (void)std::snprintf(
-            buffer.data(), buffer.size(), "duty %s, %s %u, sweep $%02X",
-            kDuties[state.duty % kDuties.size()], envelope, volume, unsigned{state.sweep}
-        );
-        break;
-    case FES_APU_TRIANGLE:
-        (void)std::snprintf(
-            buffer.data(), buffer.size(), "linear $%03X", unsigned{state.linear}
-        );
-        break;
-    case FES_APU_NOISE:
-        (void)std::snprintf(
-            buffer.data(), buffer.size(), "%s mode, %s %u", state.duty != 0U ? "short" : "long",
-            envelope, volume
-        );
-        break;
-    default:
-        (void)std::snprintf(
-            buffer.data(), buffer.size(), "offset %u, %u bytes%s%s", unsigned{state.dmc_offset},
-            unsigned{state.dmc_length}, (state.dmc_flags & 1U) != 0U ? ", loop" : "",
-            (state.dmc_flags & 2U) != 0U ? ", irq" : ""
-        );
-        break;
-    }
-    return buffer.data();
-}
-
 std::string hex(std::span<const std::uint8_t> bytes) {
     constexpr std::string_view kDigits = "0123456789abcdef";
     std::string result;
@@ -274,7 +227,7 @@ void DebugUi::draw(const Session& session, Settings& settings) {
     };
     const fes_console_t* console = session.console();
     window(kPpuWindow, settings.show_ppu, {44.0F, 40.0F}, [&] { draw_ppu(console); });
-    window(kApuWindow, settings.show_apu, {44.0F, 24.0F}, [&] { draw_apu(console); });
+    window(kApuWindow, settings.show_apu, {44.0F, 32.0F}, [&] { draw_apu(console); });
     window(kSystemWindow, settings.show_system, {36.0F, 34.0F}, [&] { draw_system(session); });
     window(kLogWindow, settings.show_log, {50.0F, 16.0F}, [&] { draw_log(console); });
 }
@@ -543,7 +496,7 @@ void DebugUi::draw_apu(const fes_console_t* console) {
     }
     // Unlike the other tables, this one fills the window, and wraps the settings if it is narrow.
     if (ImGui::BeginTable("channels", 6, kTableFlags & ~ImGuiTableFlags_NoHostExtendX)) {
-        for (const char* name : {"Channel", "Owner", "On", "Period", "Frequency"}) {
+        for (const char* name : {"Channel", "Owner", "State", "Period", "Frequency"}) {
             ImGui::TableSetupColumn(name);
         }
         ImGui::TableSetupColumn("Settings", ImGuiTableColumnFlags_WidthStretch);
@@ -552,19 +505,59 @@ void DebugUi::draw_apu(const fes_console_t* console) {
             const fes_debug_channel_t& channel = audio.channels[i];
             cell(kNames[i]);
             cell(owner_name(channel.owner));
-            cell(yes_no(channel.enabled));
+            cell(channel_state(i, channel));
             if (channel.owner == FES_APU_OWNER_NONE) {
                 for (int column = 0; column < 3; ++column) {
                     cell("-");
                 }
                 continue;
             }
-            cell_format("%u", unsigned{channel.period});
-            cell_format("%.1f Hz", channel_frequency(i, channel.period));
+            cell(channel_period(i, channel).c_str());
+            cell_format("%.1f Hz", channel_frequency(i, channel.live_period));
             ImGui::TableNextColumn();
             ImGui::PushTextWrapPos(0.0F);
-            text(channel_details(i, channel));
+            text(channel_settings(i, channel));
             ImGui::PopTextWrapPos();
+        }
+        ImGui::EndTable();
+    }
+    ImGui::SeparatorText("Live levels and counters");
+    if (ImGui::BeginTable("live", 7, kTableFlags)) {
+        header({"Channel", "Level", "Volume", "Decay", "Length", "Linear", "Bytes left"});
+        // Grey if the channel has the counter but ignores it.
+        const auto counter = [](unsigned value, bool used) {
+            ImGui::BeginDisabled(!used);
+            cell_format("%u", value);
+            ImGui::EndDisabled();
+        };
+        for (std::size_t i = 0; i < kNames.size(); ++i) {
+            const fes_debug_channel_t& channel = audio.channels[i];
+            const bool triangle = i == FES_APU_TRIANGLE;
+            const bool dmc = i == FES_APU_DMC;
+            cell(kNames[i]);
+            cell_format("%u", unsigned{channel.current_level});
+            if (triangle || dmc) {
+                cell("-");
+                cell("-");
+            } else {
+                cell_format("%u", unsigned{channel.live_volume});
+                cell_format("%u", unsigned{channel.envelope_decay});
+            }
+            if (dmc) {
+                cell("-");
+            } else {
+                counter(channel.length_remaining, uses_length_counter(channel));
+            }
+            if (triangle) {
+                counter(channel.linear_remaining, uses_linear_counter(channel));
+            } else {
+                cell("-");
+            }
+            if (dmc) {
+                cell_format("%u", unsigned{channel.dmc_bytes_remaining});
+            } else {
+                cell("-");
+            }
         }
         ImGui::EndTable();
     }

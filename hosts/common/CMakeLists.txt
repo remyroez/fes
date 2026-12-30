@@ -3,6 +3,7 @@ add_library(
   fes_host_common
   STATIC
     app_shell.cpp
+    apu_view.cpp
     asset_formats.cpp
     audio_output.cpp
     config_file.cpp

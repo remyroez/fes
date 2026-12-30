@@ -81,7 +81,7 @@ FES_BINDING(fes_bind_video_set_mask) {
 
 FES_BINDING(fes_bind_video_get_status) {
     FES_UNUSED(args);
-    return console->video.regs.status;
+    return fes_video_get_status(console);
 }
 
 /* ---- CHR banks ---- */

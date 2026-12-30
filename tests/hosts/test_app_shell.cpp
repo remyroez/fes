@@ -731,6 +731,9 @@ void play(const char* cartridge, const char* screenshots) {
     CHECK(!fes_is_faulted(app.console()));
     CHECK(app.frames() > 100U);
     shoot("later");
+    ImGui::SetWindowFocus(kApuWindow); // Now with sound, if the cartridge makes any.
+    app.run(5);
+    shoot("sound");
 }
 
 } // namespace

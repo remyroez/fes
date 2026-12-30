@@ -46,13 +46,21 @@ typedef struct fes_debug_split {
     uint16_t scroll_y;
 } fes_debug_split_t;
 
-/* Register and VRAM contents between frames, i.e. what the next frame starts from. */
+/*
+ * Register and VRAM contents, read from the PPU itself. Between frames, they are what the next frame
+ * starts from. In the middle of a frame (from on_log), they are those of the scanline being drawn,
+ * except for the scroll position, which is always the one that frames start with.
+ */
 typedef struct fes_debug_video {
     uint8_t backdrop;
     uint8_t bg_palettes[FES_SUBPALETTE_COUNT][FES_SUBPALETTE_COLORS];
     uint8_t obj_palettes[FES_SUBPALETTE_COUNT][FES_SUBPALETTE_COLORS];
     uint8_t mask;   /* FES_VIDEO_SHOW_* and FES_VIDEO_CLIP_* */
-    uint8_t status; /* FES_VIDEO_STATUS_* of the last frame. */
+    /*
+     * FES_VIDEO_STATUS_*. Between frames, the flags of the last frame. During rendering (from on_log),
+     * those latched so far in the current frame, unlike what fes_video_get_status() returns.
+     */
+    uint8_t status;
     uint8_t mirroring;
     uint8_t bg_table;
     uint8_t obj_table;
@@ -76,7 +84,7 @@ bool fes_debug_get_chr_bank(
     uint8_t out[FES_CHR_BANK_BYTES]
 );
 
-/* Unpacks an active pattern table through the current slot mapping: tile after tile, 0..3 each. */
+/* Copies an active pattern table from the PPU: tile after tile, one byte (0..3) per pixel. */
 bool fes_debug_get_pattern_table(
     const fes_console_t* console,
     uint32_t table,
@@ -100,10 +108,11 @@ typedef enum fes_apu_owner {
     FES_APU_OWNER_BGM = 3
 } fes_apu_owner_t;
 
-/* Last values written to a channel, packed like the arguments of fes_apu_*() in sdk/c/fes.h. */
 typedef struct fes_debug_channel {
     fes_apu_owner_t owner;
-    bool enabled;
+
+    /* Last values written to the channel, packed like the arguments of fes_apu_*() in sdk/c/fes.h. */
+    bool enabled; /* DMC: whether a sample is playing. */
     uint16_t period;
     uint8_t duty;      /* Pulse: 0..3. Noise: 1 in short mode. */
     uint8_t vol_env;   /* Pulse and noise: volume and envelope bits. */
@@ -113,12 +122,26 @@ typedef struct fes_debug_channel {
     uint16_t dmc_offset;
     uint16_t dmc_length;
     uint8_t dmc_flags;
+
+    /*
+     * What the APU makes of them right now. Fields that a channel does not have are 0. The length and
+     * linear counters run even if the channel ignores them.
+     */
+    bool audible;      /* Producing sound, whatever the current step of the waveform. */
+    bool period_muted; /* Pulse: silenced by a period below 8 or the target of the sweep. */
+    uint16_t live_period;     /* Pulse: includes changes by the sweep. */
+    uint8_t live_volume;      /* Pulse and noise: 0..15, constant or from the envelope. */
+    uint8_t envelope_decay;   /* Pulse and noise: 0..15, even if the volume is constant. */
+    uint8_t length_remaining; /* All but DMC, in 1/120 s. */
+    uint8_t linear_remaining; /* Triangle, in 1/240 s. */
+    uint8_t current_level;    /* DAC input at this moment: 0..15, DMC: 0..127. */
+    uint16_t dmc_bytes_remaining; /* 0 if no sample is playing. */
 } fes_debug_channel_t;
 
 typedef struct fes_debug_audio {
     fes_debug_channel_t channels[FES_APU_CHANNEL_COUNT];
     bool dmc_active;
-    uint8_t dmc_level; /* Last value written directly; playback moves the real DAC. */
+    uint8_t dmc_level; /* The DAC at this moment, 0..127. Playback moves it. */
     bool bgm_playing;
     bool bgm_paused;
     uint32_t bgm_song;

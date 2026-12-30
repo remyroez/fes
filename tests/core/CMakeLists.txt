@@ -22,7 +22,7 @@ fes_add_core_test(test_state)
 fes_add_core_test(test_sdk sdk_values.c)
 
 # These also use internal helpers such as fes_crc32().
-foreach(name IN ITEMS test_cart test_state)
+foreach(name IN ITEMS test_cart test_preview test_state)
   target_include_directories(fes_${name} PRIVATE "${PROJECT_SOURCE_DIR}/core/src")
   target_link_libraries(fes_${name} PRIVATE mojo8::mojo8)
 endforeach()

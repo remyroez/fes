@@ -3,8 +3,25 @@
 #include "internal.h"
 #include "test_util.h"
 
-/* Offset of the video registers: header, frame count, PRNG, and three times two buttons. */
+/* Offset of the video section: header, frame count, PRNG, and three times two buttons. */
 #define FES_STATE_VIDEO (96U + 8U + 8U + 6U)
+/* In it: scroll, 8 splits of 6 bytes, watched lines, sprite 0 flag, bank count, 8 slots, and banks. */
+#define FES_STATE_SPLITS (FES_STATE_VIDEO + 4U)
+#define FES_STATE_WATCH_SPRITE0 (FES_STATE_SPLITS + 48U + 30U)
+#define FES_STATE_SLOTS (FES_STATE_WATCH_SPRITE0 + 1U + 4U)
+#define FES_STATE_CHR (FES_STATE_SLOTS + 32U)
+
+/* Offsets in the MOJO-8 section, from its docs/state-spec.md. */
+#define MOJO_CRC 20U
+#define MOJO_SCROLL_X 76U
+#define MOJO_SPRITE_OFFSET_X 84U
+#define MOJO_MIRRORING 92U
+#define MOJO_BACKDROP 94U
+#define MOJO_MASK 97U
+#define MOJO_PATTERNS 103U
+#define MOJO_TILES (MOJO_PATTERNS + 2U * 256U * 64U)
+#define MOJO_ATTRIBUTES (MOJO_TILES + 2U * 960U * 2U)
+#define MOJO_SPRITES (MOJO_ATTRIBUTES + 2U * 240U + 2U * 16U)
 
 /*
  * Touches every part of the state without a WebAssembly toolchain: globals, growing memory, PRNG,
@@ -333,6 +350,24 @@ static void put_crc(bytes_t* state) {
     }
 }
 
+static size_t section_size(const bytes_t* state, size_t index) {
+    fes_reader_t reader = {state->data, state->size, 64U + 8U * index, true};
+    const uint64_t size = fes_get_u64(&reader);
+    REQUIRE(reader.ok && size <= state->size);
+    return (size_t)size;
+}
+
+/* After a change in the MOJO-8 section, which has a CRC of its own. */
+static void put_mojo_crc(bytes_t* state) {
+    uint8_t* mojo = state->data + 96U + section_size(state, 0U);
+    const size_t rest = MOJO_CRC + 4U;
+    uint32_t crc = fes_crc32(0U, mojo, MOJO_CRC);
+    crc = fes_crc32(crc, mojo + rest, section_size(state, 1U) - rest);
+    fes_writer_t w = {mojo, MOJO_CRC};
+    fes_put_u32(&w, crc);
+    put_crc(state);
+}
+
 /* Loading `state` must fail with `status` and change nothing. */
 static void expect_refused(
     fes_console_t* console,
@@ -388,10 +423,14 @@ static void test_refused_states(void) {
         {16U, 0xFFU},                          /* total size */
         {60U, 1U},                             /* reserved */
         {64U, 0U},                             /* core size */
-        {FES_STATE_VIDEO, 64U},                /* backdrop */
-        {FES_STATE_VIDEO + 33U, 0xFFU},        /* mask */
-        {FES_STATE_VIDEO + 35U, 3U},           /* mirroring */
-        {FES_STATE_VIDEO + 40U, 0xFFU},        /* scroll */
+        {FES_STATE_VIDEO + 1U, 2U},            /* scroll x: 512 or more */
+        {FES_STATE_VIDEO + 3U, 2U},            /* scroll y */
+        {FES_STATE_SPLITS, 2U},                /* split 0: active */
+        {FES_STATE_SPLITS + 1U, 240U},         /* its scanline */
+        {FES_STATE_SPLITS + 3U, 2U},           /* its scroll */
+        {FES_STATE_WATCH_SPRITE0, 2U},
+        {FES_STATE_WATCH_SPRITE0 + 1U, 1U},    /* bank count: 257 */
+        {FES_STATE_SLOTS + 1U, 1U},            /* slot 0: bank 256 or more */
     };
     for (size_t i = 0U; i < sizeof(damages) / sizeof(damages[0]); ++i) {
         const uint8_t old = state.data[damages[i].offset];
@@ -400,6 +439,35 @@ static void test_refused_states(void) {
         expect_refused(console, state.data, state.size, FES_ERR_BAD_FORMAT, &before);
         state.data[damages[i].offset] = old;
     }
+    /* MOJO-8 alone knows the rest of the PPU, so its section must be checked just as well. */
+    const size_t mojo = 96U + section_size(&state, 0U);
+    static const struct {
+        size_t offset;
+        uint8_t value;
+    } mojo_damages[] = {
+        {0U, 'X'},                      /* magic */
+        {24U, 1U},                      /* screen width */
+        {MOJO_MIRRORING, 3U},           /* four-screen: needs four nametables */
+        {MOJO_BACKDROP, 64U},
+        {MOJO_MASK, 2U},
+        {MOJO_PATTERNS, 4U},            /* a color above 3 */
+        {MOJO_TILES + 1U, 1U},          /* tile 256 or more */
+        {MOJO_ATTRIBUTES, 4U},          /* palette */
+        {MOJO_SPRITES + 5U, 1U},        /* tile 256 or more */
+        {MOJO_SPRITES + 6U, 4U},        /* palette */
+        {MOJO_SPRITES + 7U, 8U},        /* flags */
+    };
+    for (size_t i = 0U; i < sizeof(mojo_damages) / sizeof(mojo_damages[0]); ++i) {
+        const uint8_t old = state.data[mojo + mojo_damages[i].offset];
+        state.data[mojo + mojo_damages[i].offset] = mojo_damages[i].value;
+        put_mojo_crc(&state);
+        expect_refused(
+            console, state.data, state.size,
+            mojo_damages[i].offset == 24U ? FES_ERR_MISMATCH : FES_ERR_BAD_FORMAT, &before
+        );
+        state.data[mojo + mojo_damages[i].offset] = old;
+    }
+    put_mojo_crc(&state);
     /* The refusals had no hidden effect: both consoles still agree on what comes next. */
     for (uint32_t i = 0U; i < 30U; ++i) {
         console_step(console, 1U);
@@ -459,7 +527,7 @@ static void test_hostile_states(void) {
         size_t end;
     } ranges[] = {
         {64U, 96U},
-        {96U, FES_STATE_VIDEO + 3400U}, /* Registers. */
+        {96U, FES_STATE_CHR + 100U}, /* Registers. */
         {core_end - 4096U - 1500U, core_end - 4096U}, /* Sound driver. */
         {core_end, core_end + 400U},
         {mojo_end - 6000U, mojo_end},
@@ -472,7 +540,11 @@ static void test_hostile_states(void) {
         const size_t r = test_random(&random) % (sizeof(ranges) / sizeof(ranges[0]));
         const size_t at = ranges[r].begin + test_random(&random) % (ranges[r].end - ranges[r].begin);
         bad.data[at] = (uint8_t)test_random(&random);
-        put_crc(&bad);
+        if (at >= core_end && at < mojo_end && (at < core_end + MOJO_CRC || at >= core_end + 24U)) {
+            put_mojo_crc(&bad); /* Get past the first check of MOJO-8. */
+        } else {
+            put_crc(&bad);
+        }
         if (fes_state_load(console, bad.data, bad.size) == FES_OK) {
             ++accepted;
             for (int frame = 0; frame < 2 && fes_step_frame(console) == FES_OK; ++frame) {
@@ -482,6 +554,7 @@ static void test_hostile_states(void) {
         }
         CHECK_INT(fes_state_load(console, good.data, good.size), FES_OK);
         bad.data[at] = good.data[at];
+        memcpy(bad.data + core_end + MOJO_CRC, good.data + core_end + MOJO_CRC, 4U);
     }
     CHECK(accepted > 0 && accepted < ROUNDS);
     bytes_t after = save_state(console);
@@ -561,15 +634,252 @@ static void test_dev_mode(void) {
     fes_destroy(normal);
 }
 
-static size_t section_size(const bytes_t* state, size_t index) {
-    fes_reader_t reader = {state->data, state->size, 64U + 8U * index, true};
-    const uint64_t size = fes_get_u64(&reader);
-    REQUIRE(reader.ok && size <= state->size);
-    return (size_t)size;
+/* Inserts `count` zero bytes at `at` in the core section. */
+static void insert_core_zeros(bytes_t* state, size_t at, size_t count) {
+    static const uint8_t zeros[4096] = {0U};
+    REQUIRE(count <= sizeof(zeros));
+    const uint64_t core_size = section_size(state, 0U) + count;
+    const size_t tail = state->size - at;
+    bytes_add(state, zeros, count);
+    memmove(state->data + at + count, state->data + at, tail);
+    memset(state->data + at, 0, count);
+    fes_writer_t header = {state->data, 16U};
+    fes_put_u64(&header, state->size);
+    header.pos = 64U;
+    fes_put_u64(&header, core_size);
 }
 
-/* The pre-fix v1 format lacked next_sweep in each of 45 streams. All player
- * records are zero at power-on, so removing 45 zero bytes reproduces that layout. */
+static void put_version(bytes_t* state, uint32_t version) {
+    fes_writer_t header = {state->data, 8U};
+    fes_put_u32(&header, version);
+    put_crc(state);
+}
+
+/*
+ * Version 1 also held copies of the PPU registers, nametables, OAM, and DMC level. Zeros are valid
+ * values for all of them.
+ */
+static void test_version_1(void) {
+    bytes_t module = builder_cart(0);
+    fes_console_t* console = load(&module, false);
+    console_step(console, 12U);
+    bytes_t state = save_state(console);
+    CHECK_INT(state.data[8], 2);
+    bytes_t old = {NULL, 0U, 0U};
+    bytes_add(&old, state.data, state.size);
+    insert_core_zeros(&old, FES_STATE_VIDEO, 1U + 32U + 6U); /* Registers and palettes. */
+    insert_core_zeros(&old, FES_STATE_VIDEO + 39U + 4U, 2U * 960U + 2U * 240U + 64U * 7U);
+    insert_core_zeros(&old, 96U + section_size(&old, 0U) - FES_DMC_MEMORY_BYTES, 1U);
+    CHECK_INT(old.size - state.size, 2888);
+    console_step(console, 5U);
+    bytes_t before = save_state(console);
+    put_version(&old, 1U);
+    expect_refused(console, old.data, old.size, FES_ERR_UNSUPPORTED, &before);
+    old.data[old.size - 1U] ^= 1U; /* The version counts first, even if the rest is damaged. */
+    expect_refused(console, old.data, old.size, FES_ERR_UNSUPPORTED, &before);
+    old.data[old.size - 1U] ^= 1U;
+    put_version(&old, 2U); /* The layout does not pass for a new one. */
+    expect_refused(console, old.data, old.size, FES_ERR_BAD_FORMAT, &before);
+    static const uint32_t versions[] = {0U, 1U, 3U, UINT32_MAX};
+    for (size_t i = 0U; i < sizeof(versions) / sizeof(versions[0]); ++i) {
+        put_version(&state, versions[i]);
+        expect_refused(console, state.data, state.size, FES_ERR_UNSUPPORTED, &before);
+    }
+    put_version(&state, 2U);
+    CHECK_INT(fes_state_load(console, state.data, state.size), FES_OK);
+    CHECK_INT(fes_get_frame_count(console), 12);
+    bytes_free(&state);
+    bytes_free(&old);
+    bytes_free(&before);
+    bytes_free(&module);
+    fes_destroy(console);
+}
+
+/* The debugger's whole view of the PPU and APU. */
+typedef struct view {
+    fes_debug_video_t video;
+    fes_debug_audio_t audio;
+    uint8_t tables[FES_PATTERN_TABLE_COUNT][FES_PATTERN_TABLE_TILES * FES_TILE_PIXELS];
+    uint8_t dmc[FES_DMC_MEMORY_BYTES];
+} view_t;
+
+static view_t* view_of(const fes_console_t* console) {
+    view_t* view = (view_t*)calloc(1U, sizeof(*view));
+    REQUIRE(view != NULL);
+    CHECK(fes_debug_get_video(console, &view->video));
+    CHECK(fes_debug_get_audio(console, &view->audio));
+    for (uint32_t i = 0U; i < FES_PATTERN_TABLE_COUNT; ++i) {
+        CHECK(fes_debug_get_pattern_table(console, i, view->tables[i]));
+    }
+    CHECK(fes_debug_get_dmc_memory(console, view->dmc));
+    return view;
+}
+
+/* Everything the debugger shows comes back with a state: in the same console and in a new one. */
+static void test_restored_view(void) {
+    bytes_t module = builder_cart(0);
+    fes_console_t* console = load(&module, false);
+    fes_console_t* other = load(&module, false);
+    int differences = 0;
+    for (int i = 0; i < 8; ++i) {
+        console_step(console, 7U);
+        bytes_t state = save_state(console);
+        view_t* saved = view_of(console);
+        console_step(console, 6U);
+        view_t* later = view_of(console);
+        differences += memcmp(later, saved, sizeof(*saved)) != 0 ? 1 : 0;
+        free(later);
+        fes_console_t* consoles[2] = {console, other};
+        for (size_t c = 0U; c < 2U; ++c) {
+            CHECK_INT(fes_state_load(consoles[c], state.data, state.size), FES_OK);
+            view_t* loaded = view_of(consoles[c]);
+            /* The debug functions clear their output, so padding is equal, too. */
+            CHECK(memcmp(&loaded->video, &saved->video, sizeof(saved->video)) == 0);
+            CHECK(memcmp(&loaded->audio, &saved->audio, sizeof(saved->audio)) == 0);
+            CHECK(memcmp(loaded->tables, saved->tables, sizeof(saved->tables)) == 0);
+            CHECK(memcmp(loaded->dmc, saved->dmc, sizeof(saved->dmc)) == 0);
+            free(loaded);
+        }
+        free(saved);
+        bytes_free(&state);
+    }
+    CHECK_INT(differences, 8);
+    bytes_free(&module);
+    fes_destroy(console);
+    fes_destroy(other);
+}
+
+static void check_tables_match_banks(const fes_console_t* console) {
+    view_t* view = view_of(console);
+    for (uint32_t slot = 0U; slot < FES_CHR_SLOT_COUNT; ++slot) {
+        uint8_t bank[FES_CHR_BANK_BYTES];
+        CHECK(fes_debug_get_chr_bank(console, view->video.chr_slots[slot], bank));
+        for (uint32_t tile = 0U; tile < FES_CHR_BANK_TILES; ++tile) {
+            uint8_t pixels[FES_TILE_PIXELS];
+            fes_chr_unpack_tile(bank + tile * FES_TILE_BYTES, pixels);
+            const uint8_t* actual =
+                view->tables[slot / 4U] + (slot % 4U * 64U + tile) * FES_TILE_PIXELS;
+            CHECK(memcmp(actual, pixels, sizeof(pixels)) == 0);
+        }
+    }
+    free(view);
+}
+
+/*
+ * Crafted states whose two halves disagree. What FES owns wins: the CHR banks, the base scroll, and
+ * the sprite offset, which is always 0.
+ */
+static void test_contradictions(void) {
+    bytes_t module = builder_cart(0);
+    fes_console_t* console = load(&module, false);
+    console_step(console, 24U);
+    bytes_t good = save_state(console);
+    bytes_t bad = {NULL, 0U, 0U};
+    bytes_add(&bad, good.data, good.size);
+    const size_t mojo = 96U + section_size(&good, 0U);
+
+    /* Damage in the MOJO-8 half is repaired completely. */
+    bad.data[mojo + MOJO_PATTERNS + 5U] ^= 3U;
+    bad.data[mojo + MOJO_PATTERNS + 300U * 64U] ^= 1U;
+    bad.data[mojo + MOJO_TILES - 1U] ^= 2U;
+    bad.data[mojo + MOJO_SCROLL_X] ^= 0x55U;
+    bad.data[mojo + MOJO_SCROLL_X + 3U] = 0x80U; /* Far outside of what FES writes. */
+    bad.data[mojo + MOJO_SPRITE_OFFSET_X] = 9U;
+    put_mojo_crc(&bad);
+    console_step(console, 3U);
+    CHECK_INT(fes_state_load(console, bad.data, bad.size), FES_OK);
+    check_tables_match_banks(console);
+    bytes_t again = save_state(console);
+    CHECK(same_bytes(&again, &good));
+    bytes_free(&again);
+
+    /* Changes in the FES half reach MOJO-8: the first tile of slot 0's bank, slot 5, the scroll. */
+    memcpy(bad.data, good.data, good.size);
+    const uint32_t bank = bad.data[FES_STATE_SLOTS] + 256U * bad.data[FES_STATE_SLOTS + 1U];
+    bad.data[FES_STATE_CHR + bank * FES_CHR_BANK_BYTES] ^= 0xFFU;
+    bad.data[FES_STATE_SLOTS + 5U * 4U] = 1U;
+    bad.data[FES_STATE_VIDEO] ^= 0x55U;
+    put_crc(&bad);
+    CHECK_INT(fes_state_load(console, bad.data, bad.size), FES_OK);
+    check_tables_match_banks(console);
+    again = save_state(console);
+    CHECK_INT(again.data[mojo + MOJO_SCROLL_X], bad.data[FES_STATE_VIDEO]);
+    CHECK(memcmp(again.data, bad.data, 56U) == 0 &&
+          memcmp(again.data + 60U, bad.data + 60U, mojo - 60U) == 0);
+    /* Now both halves agree, so the result survives another round trip. */
+    CHECK_INT(fes_state_load(console, again.data, again.size), FES_OK);
+    bytes_t twice = save_state(console);
+    CHECK(same_bytes(&twice, &again));
+    bytes_free(&twice);
+    bytes_free(&again);
+    bytes_free(&good);
+    bytes_free(&bad);
+    bytes_free(&module);
+    fes_destroy(console);
+}
+
+/* The same for the DMC sample RAM: the copy that FES keeps wins, and MOJO-8 plays that. */
+static void test_dmc_contradictions(void) {
+    bytes_t module = builder_cart(0);
+    fes_console_t* console = load(&module, false);
+    fes_console_t* reference = load(&module, false);
+    console_step(console, 24U); /* A sample is playing. */
+    bytes_t good = save_state(console);
+    bytes_t bad = {NULL, 0U, 0U};
+    bytes_add(&bad, good.data, good.size);
+    /* Both sections end with the sample RAM. */
+    const size_t fes_ram = 96U + section_size(&good, 0U) - FES_DMC_MEMORY_BYTES;
+    const size_t mojo_ram = fes_ram + section_size(&good, 1U);
+    CHECK(memcmp(good.data + fes_ram, good.data + mojo_ram, FES_DMC_MEMORY_BYTES) == 0);
+
+    /* Other samples in the MOJO-8 half are neither heard nor saved again. */
+    for (size_t i = 0U; i < FES_DMC_MEMORY_BYTES; ++i) {
+        bad.data[mojo_ram + i] ^= 0xFFU;
+    }
+    put_mojo_crc(&bad);
+    CHECK_INT(fes_state_load(console, bad.data, bad.size), FES_OK);
+    bytes_t again = save_state(console);
+    CHECK(same_bytes(&again, &good));
+    bytes_free(&again);
+    CHECK_INT(fes_state_load(reference, good.data, good.size), FES_OK);
+    for (int i = 0; i < 20; ++i) {
+        CHECK(step(console) == step(reference));
+    }
+
+    /* Other samples in the FES half reach MOJO-8. */
+    memcpy(bad.data, good.data, good.size);
+    for (size_t i = 0U; i < FES_DMC_MEMORY_BYTES; ++i) {
+        bad.data[fes_ram + i] ^= 0xFFU;
+    }
+    put_crc(&bad);
+    CHECK_INT(fes_state_load(console, bad.data, bad.size), FES_OK);
+    uint8_t memory[FES_DMC_MEMORY_BYTES];
+    CHECK(fes_debug_get_dmc_memory(console, memory));
+    CHECK(memcmp(memory, bad.data + fes_ram, sizeof(memory)) == 0);
+    again = save_state(console);
+    CHECK(memcmp(again.data + fes_ram, memory, sizeof(memory)) == 0);
+    CHECK(memcmp(again.data + mojo_ram, memory, sizeof(memory)) == 0);
+    CHECK_INT(fes_state_load(reference, good.data, good.size), FES_OK);
+    int differences = 0;
+    for (int i = 0; i < 20; ++i) {
+        differences += step(console) != step(reference) ? 1 : 0;
+    }
+    CHECK(differences > 0);
+    /* Now both halves agree, so the result survives another round trip. */
+    CHECK_INT(fes_state_load(console, again.data, again.size), FES_OK);
+    bytes_t twice = save_state(console);
+    CHECK(same_bytes(&twice, &again));
+    bytes_free(&twice);
+    bytes_free(&again);
+    bytes_free(&good);
+    bytes_free(&bad);
+    bytes_free(&module);
+    fes_destroy(console);
+    fes_destroy(reference);
+}
+
+/* A layout that lacks next_sweep in each of 45 streams, as during the development of version 1. All
+ * player records are zero at power-on, so removing 45 zero bytes reproduces it. */
 static void test_old_audio_layout(void) {
     wb_t b;
     wb_init(&b);
@@ -662,7 +972,7 @@ static void test_audio_values(void) {
     console_step(console, 3U);
     bytes_t state = save_state(console);
     /* Song 0 plays on pulse 1 and the triangle; its record is the last one of the core section. */
-    enum { STREAM = 27, PLAYER = 9 + 5 * STREAM, TAIL = 1 + 4 + 1 + 4096 };
+    enum { STREAM = 27, PLAYER = 9 + 5 * STREAM, TAIL = 1 + 4 + 4096 };
     const size_t bgm = 96U + section_size(&state, 0U) - TAIL - PLAYER;
     const size_t pulse = bgm + 9U;
     static const struct {
@@ -844,6 +1154,10 @@ int main(int argc, char** argv) {
     RUN(test_hostile_states);
     RUN(test_crash_recovery);
     RUN(test_dev_mode);
+    RUN(test_version_1);
+    RUN(test_restored_view);
+    RUN(test_contradictions);
+    RUN(test_dmc_contradictions);
     RUN(test_old_audio_layout);
     RUN(test_refused_growth);
     RUN(test_vm_values);

@@ -2,11 +2,6 @@
 
 #include <stdlib.h>
 
-struct fes_sound_preview {
-    mojo8_context_t* mojo;
-    fes_audio_t audio;
-};
-
 fes_status_t fes_sound_preview_create(fes_sound_preview_t** out_preview) {
     if (out_preview == NULL) {
         return FES_ERR_INVALID_ARG;

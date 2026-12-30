@@ -7,17 +7,17 @@
         ]
       },
       "locked": {
-        "lastModified": 1798591936,
-        "narHash": "sha256-2/YD1gE5rLXwxvssySaX+mB3SUfxcbDs2y5AflwoZkA=",
+        "lastModified": 1798664208,
+        "narHash": "sha256-EdiYoEE5OPDkbDJjvLYNhT2V2AoVrUjglwhw7XOZgXw=",
         "owner": "remyroez",
         "repo": "mojo-8",
-        "rev": "b9ebb7d089f1415db63aa667a1682beb6be5e78d",
+        "rev": "d949cc35a89b3713cd6d12e01e3f5900dfec8b75",
         "type": "github"
       },
       "original": {
         "owner": "remyroez",
+        "ref": "v0.1.1",
         "repo": "mojo-8",
-        "rev": "b9ebb7d089f1415db63aa667a1682beb6be5e78d",
         "type": "github"
       }
     },

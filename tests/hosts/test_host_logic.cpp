@@ -1,7 +1,8 @@
-// The small parts without files or windows: timing, input, settings, command line, PPU views.
+// The small parts without files or windows: timing, input, settings, command line, PPU and APU views.
 
 #include "host_test.hpp"
 
+#include "apu_view.hpp"
 #include "cli.hpp"
 #include "config_file.hpp"
 #include "frame_clock.hpp"
@@ -10,7 +11,9 @@
 #include "settings.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <initializer_list>
+#include <string_view>
 #include <vector>
 
 using namespace fes::host;
@@ -309,6 +312,62 @@ void test_pattern_view() {
     }
 }
 
+/* ---- APU view ---- */
+
+void test_channel_frequency() {
+    CHECK(std::abs(channel_frequency(FES_APU_PULSE2, 253U) - 440.4) < 0.1);
+    CHECK(std::abs(channel_frequency(FES_APU_TRIANGLE, 126U) - 440.4) < 0.1);
+    CHECK(std::abs(channel_frequency(FES_APU_DMC, 54U) - 33143.9) < 0.1);
+    CHECK(channel_frequency(FES_APU_NOISE, 0U) == 0.0); // Before the first write.
+}
+
+void test_channel_views() {
+    using namespace std::string_view_literals;
+    fes_debug_channel_t pulse{};
+    CHECK(channel_state(FES_APU_PULSE1, pulse) == "off"sv);
+    pulse.enabled = true;
+    CHECK(channel_state(FES_APU_PULSE1, pulse) == "silent"sv);
+    pulse.period_muted = true;
+    CHECK(channel_state(FES_APU_PULSE1, pulse) == "muted"sv);
+    pulse.period_muted = false;
+    pulse.audible = true;
+    CHECK(channel_state(FES_APU_PULSE1, pulse) == "playing"sv);
+
+    pulse.period = 200;
+    pulse.live_period = 200;
+    CHECK(channel_period(FES_APU_PULSE1, pulse) == "200");
+    pulse.live_period = 225;
+    CHECK(channel_period(FES_APU_PULSE1, pulse) == "225 (set 200)");
+    pulse.duty = 1;
+    pulse.vol_env = 0x1C;
+    pulse.sweep = 0x83;
+    pulse.length = 0xFF;
+    CHECK(!uses_length_counter(pulse));
+    pulse.length = 0x130;
+    CHECK(uses_length_counter(pulse));
+    CHECK(channel_settings(FES_APU_PULSE1, pulse) == "duty 25%, volume 12, sweep $83");
+
+    fes_debug_channel_t triangle{};
+    triangle.enabled = true;
+    CHECK(channel_state(FES_APU_TRIANGLE, triangle) == "halted"sv);
+    triangle.linear = 0x114;
+    CHECK(uses_linear_counter(triangle) && !uses_length_counter(triangle));
+    CHECK(channel_settings(FES_APU_TRIANGLE, triangle) == "linear $114");
+
+    fes_debug_channel_t noise{};
+    noise.duty = 1;
+    noise.vol_env = 0x05;
+    CHECK(channel_settings(FES_APU_NOISE, noise) == "short mode, decay 5");
+
+    // The period of a stopped sample is no news: only the sweep changes periods.
+    fes_debug_channel_t dmc{};
+    dmc.live_period = 54;
+    dmc.dmc_length = 33;
+    dmc.dmc_flags = 3;
+    CHECK(channel_period(FES_APU_DMC, dmc) == "54");
+    CHECK(channel_settings(FES_APU_DMC, dmc) == "offset 0, 33 bytes, loop, irq");
+}
+
 } // namespace
 
 int main() {
@@ -324,5 +383,7 @@ int main() {
     RUN(test_visible_rects);
     RUN(test_nametable_views);
     RUN(test_pattern_view);
+    RUN(test_channel_frequency);
+    RUN(test_channel_views);
     return test_finish();
 }

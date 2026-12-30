@@ -277,7 +277,6 @@ fes_status_t fes_audio_set_dmc_level(fes_audio_t* audio, int32_t level) {
     if (!fes_has_only(level, MOJO8_AUDIO_MAX_DMC_LEVEL)) {
         return FES_ERR_OUT_OF_RANGE;
     }
-    audio->dmc_level = (uint8_t)level;
     return fes_status_from_mojo8(mojo8_audio_dmc_set_level(audio->mojo, 0U, (uint8_t)level));
 }
 
@@ -892,7 +891,6 @@ void fes_audio_write_state(const fes_audio_t* audio, fes_writer_t* w) {
     fes_put_player(w, &audio->bgm);
     fes_put_bool(w, audio->bgm_paused);
     fes_put_u32(w, audio->next_serial);
-    fes_put_u8(w, audio->dmc_level);
     fes_put_bytes(w, audio->dmc_memory, sizeof(audio->dmc_memory));
 }
 
@@ -924,6 +922,5 @@ void fes_audio_read_state(fes_reader_t* r, fes_audio_t* out) {
     out->bgm_paused = fes_get_bool(r);
     fes_require(r, !out->bgm_paused || out->bgm.active);
     out->next_serial = fes_get_u32(r);
-    out->dmc_level = fes_get_u8_max(r, MOJO8_AUDIO_MAX_DMC_LEVEL);
     fes_get_bytes(r, out->dmc_memory, sizeof(out->dmc_memory));
 }

@@ -194,21 +194,13 @@ void fes_vm_discard_state(fes_vm_snapshot_t* snapshot);
 /* Bank limit in developer mode: 64 MiB of CHR data. */
 #define FES_CHR_BANK_COUNT_DEV 65536U
 
+/*
+ * What MOJO-8 does not have. Everything else about the PPU (palettes, mask, status, nametables, OAM,
+ * pattern tables, and so on) exists only in MOJO-8 and is read back with its getters.
+ */
 typedef struct fes_video_regs {
-    uint8_t backdrop;
-    uint8_t bg_palettes[FES_SUBPALETTE_COUNT][FES_SUBPALETTE_COLORS];
-    uint8_t obj_palettes[FES_SUBPALETTE_COUNT][FES_SUBPALETTE_COLORS];
-    uint8_t mask;
-    uint8_t status;
-    uint8_t mirroring;
-    uint8_t bg_table;
-    uint8_t obj_table;
-    uint8_t sprite_mode;
-    uint16_t scroll_x;
+    uint16_t scroll_x; /* Where every frame starts. Splits change the scroll of MOJO-8 itself. */
     uint16_t scroll_y;
-    uint8_t tiles[FES_NAMETABLE_COUNT][FES_NAMETABLE_TILES];
-    uint8_t attributes[FES_NAMETABLE_COUNT][FES_ATTRIBUTE_BLOCKS];
-    fes_debug_sprite_t sprites[FES_SPRITE_COUNT];
     uint32_t chr_slots[FES_CHR_SLOT_COUNT];
     fes_debug_split_t splits[FES_RASTER_SPLIT_COUNT];
     uint8_t watched_lines[FES_SCREEN_HEIGHT / 8U]; /* Bit set, one bit per scanline. */
@@ -216,13 +208,15 @@ typedef struct fes_video_regs {
 } fes_video_regs_t;
 
 /*
- * MOJO-8 has no getters for video state, so `regs` mirrors everything that is written to it. Between
- * frames both always agree. The 2bpp bank pool exists only here; MOJO-8 holds the mapped slots.
+ * The 2bpp bank pool exists only here. The pattern tables of MOJO-8 always hold the unpacked tiles of
+ * the mapped banks.
  */
 typedef struct fes_video {
     fes_video_regs_t regs;
     uint8_t* chr;
     uint32_t chr_bank_count;
+    /* What callbacks see: MOJO-8 clears its flags when the picture starts. Not part of a state. */
+    uint8_t previous_status;
 } fes_video_t;
 
 bool fes_video_init(fes_console_t* console);
@@ -242,6 +236,10 @@ fes_status_t fes_video_set_palette(
     const int32_t colors[3]
 );
 fes_status_t fes_video_set_mask(fes_console_t* console, int32_t flags);
+/* FES_VIDEO_STATUS_* as latched by MOJO-8. In a callback, that is the frame in progress. */
+uint8_t fes_video_live_status(const fes_console_t* console);
+/* FES_VIDEO_STATUS_* of the previous frame, for the cartridge. The same during a whole frame. */
+uint8_t fes_video_get_status(const fes_console_t* console);
 fes_status_t fes_video_load_chr(
     fes_console_t* console,
     int32_t bank,
@@ -330,7 +328,10 @@ void fes_video_read_state(fes_reader_t* r, bool dev_mode, fes_video_snapshot_t* 
  * memory. Then either apply or discard the snapshot.
  */
 bool fes_video_prepare_state(const fes_video_t* video, fes_video_snapshot_t* snapshot);
-/* Cannot fail. Also makes MOJO-8 agree with the snapshot. */
+/*
+ * Cannot fail. MOJO-8 must have loaded its own state already. Its base scroll and pattern tables
+ * follow the snapshot, whatever that state contained.
+ */
 void fes_video_apply_state(fes_console_t* console, fes_video_snapshot_t* snapshot);
 void fes_video_discard_state(fes_video_snapshot_t* snapshot);
 
@@ -426,7 +427,6 @@ typedef struct fes_audio {
     fes_player_t bgm;
     bool bgm_paused;
     uint32_t next_serial;
-    uint8_t dmc_level;
     uint8_t dmc_memory[FES_DMC_MEMORY_BYTES];
     fes_sound_bank_t banks[2]; /* Indexed by fes_sound_kind_t. */
 } fes_audio_t;
@@ -465,6 +465,13 @@ fes_status_t fes_audio_release(fes_audio_t* audio, int32_t channel);
 
 void fes_audio_write_state(const fes_audio_t* audio, fes_writer_t* w);
 void fes_audio_read_state(fes_reader_t* r, fes_audio_t* out);
+
+/* ---- Sound preview (preview.c) ---- */
+
+struct fes_sound_preview {
+    mojo8_context_t* mojo; /* Audio-only. */
+    fes_audio_t audio;
+};
 
 /* ---- Save data (save.c) ---- */
 
@@ -595,7 +602,10 @@ void fes_console_push_pcm_history(fes_console_t* console);
 
 fes_status_t fes_status_from_mojo8(mojo8_status_t status);
 
-/* The virtual hardware of docs/spec.md section 2. Without a console there are no callbacks. */
+/*
+ * The virtual hardware of docs/spec.md section 2. Without a console, it is only the APU: MOJO-8 then
+ * allocates no VRAM, and there are no callbacks.
+ */
 mojo8_config_t fes_mojo8_config(fes_console_t* console);
 
 #endif /* FES_INTERNAL_H */

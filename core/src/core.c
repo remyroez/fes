@@ -164,7 +164,7 @@ void fes_console_call_callback(
 /* ---- Creation ---- */
 
 mojo8_config_t fes_mojo8_config(fes_console_t* console) {
-    const mojo8_config_t config = {
+    mojo8_config_t config = {
         .video = {
             .width = FES_SCREEN_WIDTH,
             .height = FES_SCREEN_HEIGHT,
@@ -181,8 +181,8 @@ mojo8_config_t fes_mojo8_config(fes_console_t* console) {
             .nametable_count = FES_NAMETABLE_COUNT,
             .max_sprites = FES_SPRITE_COUNT,
             .max_sprites_per_scanline = 8U,
-            .on_scanline = console != NULL ? fes_video_on_scanline : NULL,
-            .on_sprite0_hit = console != NULL ? fes_video_on_sprite0_hit : NULL,
+            .on_scanline = fes_video_on_scanline,
+            .on_sprite0_hit = fes_video_on_sprite0_hit,
             .callback_user_data = console,
         },
         .audio = {
@@ -201,6 +201,9 @@ mojo8_config_t fes_mojo8_config(fes_console_t* console) {
             .callback_user_data = console,
         },
     };
+    if (console == NULL) {
+        memset(&config.video, 0, sizeof(config.video)); /* Audio-only. */
+    }
     return config;
 }
 

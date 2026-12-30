@@ -44,7 +44,7 @@ set(
 )
 set(
   FES_MOJO8_GIT_TAG
-  "b9ebb7d089f1415db63aa667a1682beb6be5e78d"
+  "v0.1.1"
   CACHE STRING
   "Pinned Git commit or tag for mojo-8 FetchContent fallback"
 )
@@ -141,7 +141,7 @@ if(FES_MOJO8_SOURCE_DIR)
   message(STATUS "FES: using local mojo-8 source tree at ${FES_MOJO8_SOURCE_DIR}")
   add_subdirectory("${FES_MOJO8_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/_deps/mojo8-local")
 else()
-  find_package(mojo8 0.1 CONFIG QUIET)
+  find_package(mojo8 0.1.1 CONFIG QUIET)
   if(mojo8_FOUND)
     message(STATUS "FES: found installed mojo8 ${mojo8_VERSION} (${mojo8_DIR})")
   elseif(FES_MOJO8_ALLOW_FETCHCONTENT)
@@ -154,7 +154,7 @@ else()
     )
     FetchContent_MakeAvailable(mojo8)
   else()
-    find_package(mojo8 0.1 CONFIG REQUIRED)
+    find_package(mojo8 0.1.1 CONFIG REQUIRED)
   endif()
 endif()
 

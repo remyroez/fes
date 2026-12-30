@@ -1,7 +1,7 @@
 /*
  * Video: API validation, CHR banks, and rendering. A second, deliberately naive renderer draws from
  * the debugger's view of the console. If it matches the real picture, then both the hardware
- * behavior and the shadow state are right.
+ * behavior and what the debugger reads back from it are right.
  */
 
 #include "test_util.h"
@@ -99,6 +99,28 @@ static void reference_render(
     *out_status = status;
 }
 
+/* Whether the pattern tables in the PPU are those of the mapped banks. */
+static bool matches_banks(
+    const fes_console_t* console,
+    const fes_debug_video_t* v,
+    const uint8_t tables[2][FES_PATTERN_TABLE_TILES * FES_TILE_PIXELS]
+) {
+    for (uint32_t slot = 0U; slot < FES_CHR_SLOT_COUNT; ++slot) {
+        uint8_t bank[FES_CHR_BANK_BYTES];
+        REQUIRE(fes_debug_get_chr_bank(console, v->chr_slots[slot], bank));
+        for (uint32_t tile = 0U; tile < FES_CHR_BANK_TILES; ++tile) {
+            uint8_t pixels[FES_TILE_PIXELS];
+            fes_chr_unpack_tile(bank + tile * FES_TILE_BYTES, pixels);
+            const uint32_t index = slot % 4U * FES_CHR_BANK_TILES + tile;
+            if (memcmp(tables[slot / 4U] + index * FES_TILE_PIXELS, pixels, sizeof(pixels)) != 0) {
+                fprintf(stderr, "slot %u, tile %u is not that of its bank\n", slot, tile);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 /* Compares the last frame, which must not have changed any registers midway. */
 static bool matches_reference(const fes_console_t* console) {
     static uint8_t tables[2][FES_PATTERN_TABLE_TILES * FES_TILE_PIXELS];
@@ -110,6 +132,9 @@ static bool matches_reference(const fes_console_t* console) {
     REQUIRE(fes_debug_get_pattern_table(console, 1U, tables[1]));
     reference_render(&v, (const uint8_t(*)[FES_PATTERN_TABLE_TILES * FES_TILE_PIXELS])tables,
                      expected, &status);
+    CHECK(matches_banks(
+        console, &v, (const uint8_t(*)[FES_PATTERN_TABLE_TILES * FES_TILE_PIXELS])tables
+    ));
     const uint8_t* actual = fes_get_framebuffer_indices(console);
     for (size_t i = 0U; i < sizeof(expected); ++i) {
         if (actual[i] != expected[i]) {
@@ -647,6 +672,352 @@ static void test_raster_callbacks(void) {
     fes_destroy(console);
 }
 
+/* Uploads that start or end inside a bank, and banks that several slots show at once. */
+static void test_partial_uploads(void) {
+    wb_t b;
+    uint8_t noise[3U * FES_CHR_BANK_BYTES];
+    uint32_t random = 99U;
+    for (size_t i = 0U; i < sizeof(noise); ++i) {
+        noise[i] = (uint8_t)test_random(&random);
+    }
+    wb_init(&b);
+    wb_data(&b, 0x3000U, noise, sizeof(noise));
+    (void)wb_func(&b, "fes_init", "()");
+    static const int banks[8] = {20, 21, 20, 22, 21, 21, 23, 20};
+    for (int slot = 0; slot < 8; ++slot) {
+        (void)API(&b, "fes_chr_map_1k", slot, banks[slot]);
+    }
+    wb_end(&b);
+    (void)wb_func(&b, "fes_update", "()");
+    wb_if_frame(&b, 0); /* Bank 20 and 6 tiles of bank 21. */
+    (void)API(&b, "fes_chr_load_bank_2bpp", 20, 0x3000, 70 * 16);
+    wb_end(&b);
+    wb_if_frame(&b, 1); /* The last tile of a bank, and one that no slot shows. */
+    (void)API(&b, "fes_chr_set_tile", 21, 63, 0x3123, 16);
+    (void)API(&b, "fes_chr_set_tile", 24, 0, 0x3123, 16);
+    wb_end(&b);
+    wb_if_frame(&b, 2); /* From a bank that is not shown into one that is. */
+    (void)API(&b, "fes_chr_load_bank_2bpp", 19, 0x3400, 65 * 16);
+    wb_end(&b);
+    wb_if_frame(&b, 3); /* Everything moves by one bank. */
+    (void)API(&b, "fes_chr_map_4k", 0, 20);
+    (void)API(&b, "fes_chr_map_4k", 1, 21);
+    wb_end(&b);
+    wb_end(&b);
+    fes_console_t* console = console_new(false);
+    console_load(console, &b);
+
+    static uint8_t table[FES_PATTERN_TABLE_TILES * FES_TILE_PIXELS];
+    uint8_t pixels[FES_TILE_PIXELS];
+    console_step(console, 1U);
+    CHECK(matches_reference(console));
+    CHECK(fes_debug_get_pattern_table(console, 1U, table));
+    fes_chr_unpack_tile(noise + 69U * FES_TILE_BYTES, pixels);
+    CHECK(memcmp(table + 5U * FES_TILE_PIXELS, pixels, sizeof(pixels)) == 0);
+    memset(pixels, 0, sizeof(pixels));
+    CHECK(memcmp(table + 6U * FES_TILE_PIXELS, pixels, sizeof(pixels)) == 0);
+    console_step(console, 1U);
+    CHECK(matches_reference(console));
+    CHECK(fes_debug_get_pattern_table(console, 0U, table));
+    fes_chr_unpack_tile(noise + 0x123U, pixels);
+    CHECK(memcmp(table + 127U * FES_TILE_PIXELS, pixels, sizeof(pixels)) == 0);
+    console_step(console, 1U);
+    CHECK(matches_reference(console));
+    CHECK(fes_debug_get_pattern_table(console, 0U, table));
+    fes_chr_unpack_tile(noise + 0x400U + 64U * FES_TILE_BYTES, pixels);
+    CHECK(memcmp(table, pixels, sizeof(pixels)) == 0);
+    console_step(console, 1U);
+    CHECK(matches_reference(console));
+    CHECK(!fes_debug_get_pattern_table(console, 2U, table));
+    CHECK(!fes_debug_get_pattern_table(NULL, 0U, table));
+    fes_destroy(console);
+}
+
+/*
+ * Each call of fes_update() uploads half of `bank` (512 bytes) `calls` times. With `aliased`, all slots
+ * show bank 0.
+ */
+static fes_console_t* upload_console(int32_t bank, int32_t calls, bool aliased) {
+    wb_t b;
+    wb_init(&b);
+    b.global_count = 1U;
+    (void)wb_func(&b, "fes_init", "()");
+    for (int slot = 0; aliased && slot < (int)FES_CHR_SLOT_COUNT; ++slot) {
+        (void)API(&b, "fes_chr_map_1k", slot, 0);
+    }
+    wb_end(&b);
+    (void)wb_func(&b, "fes_update", "()");
+    wb_const(&b, 0);
+    wb_global_set(&b, 0U);
+    wb_op(&b, 0x03U); /* loop */
+    wb_op(&b, 0x40U);
+    wb_const(&b, bank);
+    wb_const(&b, SOLID);
+    wb_const(&b, 32 * (int32_t)FES_TILE_BYTES);
+    wb_call(&b, "fes_chr_load_bank_2bpp");
+    wb_op(&b, WB_DROP);
+    wb_global_get(&b, 0U);
+    wb_const(&b, 1);
+    wb_op(&b, 0x6AU); /* i32.add */
+    wb_global_set(&b, 0U);
+    wb_global_get(&b, 0U);
+    wb_const(&b, calls);
+    wb_op(&b, 0x48U); /* i32.lt_s */
+    wb_op(&b, 0x0DU); /* br_if 0 */
+    wb_op(&b, 0x00U);
+    wb_op(&b, WB_END);
+    wb_end(&b);
+    fes_console_t* console = console_new(false);
+    console_load(console, &b);
+    return console;
+}
+
+/* What an upload sends to the PPU counts as host work, once for every slot that shows the bank. */
+static void test_upload_limit(void) {
+    /* 512 bytes read and 8 * 32 tiles of 64 pixels sent: 3971 calls stay below 64 MiB. */
+    enum { CALLS = 64 * 1024 * 1024 / (512 + 8 * 32 * 64) };
+    fes_console_t* console = upload_console(0, CALLS, true);
+    console_step(console, 2U); /* The count starts again in every frame. */
+    fes_destroy(console);
+
+    console = upload_console(0, CALLS + 1, true);
+    CHECK_INT(fes_step_frame(console), FES_ERR_TRAP);
+    CHECK(strstr(fes_get_last_error(console), "host work limit exceeded") != NULL);
+    fes_destroy(console);
+
+    /* The same calls are cheap if one slot shows the bank, or none. */
+    for (int32_t bank = 0; bank <= 8; bank += 8) {
+        console = upload_console(bank, CALLS + 1, false);
+        console_step(console, 1U);
+        fes_destroy(console);
+    }
+}
+
+/* Every register that the debugger shows, against what the cartridge wrote. */
+static void test_inspection(void) {
+    wb_t b;
+    wb_init(&b);
+    uint8_t tiles[960];
+    uint8_t attributes[240];
+    for (size_t i = 0U; i < sizeof(tiles); ++i) {
+        tiles[i] = (uint8_t)(i * 7U);
+    }
+    for (size_t i = 0U; i < sizeof(attributes); ++i) {
+        attributes[i] = (uint8_t)(i % 4U);
+    }
+    wb_data(&b, 0x1000U, tiles, sizeof(tiles));
+    wb_data(&b, 0x1400U, attributes, sizeof(attributes));
+    (void)wb_func(&b, "fes_init", "()");
+    (void)API(&b, "fes_pal_set_backdrop", 0x21);
+    (void)API(&b, "fes_pal_set_bg", 2, 5, 6, 7);
+    (void)API(&b, "fes_pal_set_obj", 3, 40, 41, 63);
+    (void)API(&b, "fes_video_set_mask", 0x0D);
+    (void)API(&b, "fes_bg_set_mirroring", 2);
+    (void)API(&b, "fes_bg_set_scroll", 300, 470);
+    (void)API(&b, "fes_chr_set_bg_table", 1);
+    (void)API(&b, "fes_chr_set_obj_table", 1);
+    (void)API(&b, "fes_spr_set_mode", 1);
+    (void)API(&b, "fes_bg_write_tiles", 1, 0x1000, 960);
+    (void)API(&b, "fes_bg_write_attrs", 1, 0x1400, 240);
+    (void)API(&b, "fes_bg_set_tile", 0, 31, 29, 255);
+    (void)API(&b, "fes_bg_set_attr", 0, 15, 14, 3);
+    (void)API(&b, "fes_raster_set_split", 3, 77, 12, 34);
+    (void)API(&b, "fes_spr_set", 5, 300, 200, 254, 2, 5);
+    (void)API(&b, "fes_spr_set", 63, 1, 2, 3, 1, 2);
+    wb_end(&b);
+    (void)wb_func(&b, "fes_update", "()");
+    wb_if_frame(&b, 1);
+    (void)API(&b, "fes_spr_hide", 5);
+    wb_end(&b);
+    wb_if_frame(&b, 2);
+    (void)API0(&b, "fes_spr_clear_all");
+    wb_end(&b);
+    wb_end(&b);
+    fes_console_t* console = run(&b);
+
+    static fes_debug_video_t v;
+    memset(&v, 0xFF, sizeof(v));
+    CHECK(!fes_debug_get_video(NULL, &v));
+    CHECK(!fes_debug_get_video(console, NULL));
+    CHECK(fes_debug_get_video(console, &v));
+    CHECK_INT(v.backdrop, 0x21);
+    static const uint8_t bg[4] = {0U, 5U, 6U, 7U};
+    static const uint8_t obj[4] = {0U, 40U, 41U, 63U};
+    static const uint8_t black[4] = {0U};
+    CHECK(memcmp(v.bg_palettes[2], bg, sizeof(bg)) == 0);
+    CHECK(memcmp(v.bg_palettes[3], black, sizeof(black)) == 0);
+    CHECK(memcmp(v.obj_palettes[3], obj, sizeof(obj)) == 0);
+    CHECK(memcmp(v.obj_palettes[2], black, sizeof(black)) == 0);
+    CHECK_INT(v.mask, 0x0D);
+    CHECK_INT(v.status, 0);
+    CHECK_INT(v.mirroring, FES_MIRROR_SINGLE);
+    CHECK_INT(v.scroll_x, 300); /* Not where the split has left it. */
+    CHECK_INT(v.scroll_y, 470);
+    CHECK_INT(v.bg_table, 1);
+    CHECK_INT(v.obj_table, 1);
+    CHECK(v.tall_sprites);
+    CHECK(memcmp(v.tiles[1], tiles, sizeof(tiles)) == 0);
+    CHECK(memcmp(v.attributes[1], attributes, sizeof(attributes)) == 0);
+    CHECK_INT(v.tiles[0][959], 255);
+    CHECK_INT(v.tiles[0][958], 0);
+    CHECK_INT(v.attributes[0][239], 3);
+    CHECK(v.splits[3].active && !v.splits[2].active);
+    CHECK_INT(v.splits[3].scanline, 77);
+    CHECK_INT(v.sprites[5].x, 300);
+    CHECK_INT(v.sprites[5].y, 200);
+    CHECK_INT(v.sprites[63].flags, FES_SPRITE_FLIP_H);
+    CHECK_INT(v.sprites[4].y, FES_SPRITE_HIDDEN_Y);
+
+    console_step(console, 1U); /* Hiding only moves the sprite. */
+    CHECK(fes_debug_get_video(console, &v));
+    CHECK_INT(v.sprites[5].y, FES_SPRITE_HIDDEN_Y);
+    CHECK_INT(v.sprites[5].x, 300);
+    CHECK_INT(v.sprites[5].tile, 254);
+    CHECK_INT(v.sprites[5].palette, 2);
+    CHECK_INT(v.sprites[5].flags, FES_SPRITE_BEHIND_BG | FES_SPRITE_FLIP_V);
+    CHECK_INT(v.sprites[63].y, 2);
+    console_step(console, 1U); /* Clearing forgets everything. */
+    CHECK(fes_debug_get_video(console, &v));
+    CHECK_INT(v.sprites[5].x, 0);
+    CHECK_INT(v.sprites[5].tile, 0);
+    CHECK_INT(v.sprites[63].y, FES_SPRITE_HIDDEN_Y);
+
+    /* A reset restores every register, whatever the cartridge left behind. */
+    wb_t empty;
+    wb_init(&empty);
+    wb_empty(&empty, "fes_init");
+    wb_empty(&empty, "fes_update");
+    fes_console_t* fresh = run(&empty);
+    static fes_debug_video_t power_on;
+    CHECK(fes_debug_get_video(fresh, &power_on));
+    fes_unload_cartridge(console);
+    CHECK(fes_debug_get_video(console, &v));
+    CHECK(memcmp(&v, &power_on, sizeof(v)) == 0); /* Both are cleared first, padding included. */
+    fes_destroy(fresh);
+    fes_destroy(console);
+}
+
+/* What the debugger sees when the cartridge logs a message in the middle of the picture. */
+typedef struct midframe {
+    fes_console_t* console;
+    int count;
+    fes_debug_video_t video;
+} midframe_t;
+
+static void on_midframe_log(const char* text, size_t length, void* user_data) {
+    (void)text;
+    (void)length;
+    midframe_t* m = (midframe_t*)user_data;
+    ++m->count;
+    CHECK(fes_debug_get_video(m->console, &m->video));
+}
+
+static void test_raster_inspection(void) {
+    wb_t b;
+    begin_init(&b);
+    (void)API(&b, "fes_bg_clear", 0, 1, 0);
+    (void)API(&b, "fes_spr_set", 0, 50, 60, 1, 0, 0);
+    (void)API(&b, "fes_bg_set_scroll", 8, 0);
+    (void)API(&b, "fes_raster_set_split", 0, 32, 16, 0);
+    (void)API(&b, "fes_raster_watch_scanline", 100, 1);
+    wb_end(&b);
+    (void)wb_func(&b, "fes_update", "()");
+    const uint32_t before = API0(&b, "fes_video_get_status");
+    wb_if_frame(&b, 2);
+    (void)API(&b, "fes_video_set_mask", FES_VIDEO_SHOW_SPRITES);
+    wb_end(&b);
+    wb_end(&b);
+    (void)wb_func(&b, "fes_on_scanline", "(i)");
+    const uint32_t during = API0(&b, "fes_video_get_status");
+    (void)API(&b, "fes_pal_set_bg", 0, 33, 34, 35);
+    (void)API(&b, "fes_chr_map_1k", 7, 0);
+    wb_const(&b, 0);
+    wb_const(&b, 0);
+    wb_call(&b, "fes_log");
+    wb_end(&b);
+
+    static midframe_t m;
+    memset(&m, 0, sizeof(m));
+    fes_config_t config;
+    memset(&config, 0, sizeof(config));
+    config.callbacks.on_log = on_midframe_log;
+    config.callbacks.user_data = &m;
+    fes_console_t* console = NULL;
+    REQUIRE(fes_create(&config, &console) == FES_OK);
+    m.console = console;
+    console_load(console, &b);
+
+    /* The cartridge always gets the status of the last complete frame, even while drawing. */
+    static const int hits[] = {1, 1, 0, 0};
+    for (int frame = 0; frame < 4; ++frame) {
+        console_step(console, 1U);
+        const int last = frame == 0 ? 0 : hits[frame - 1];
+        CHECK_INT(result(console, before), last);
+        CHECK_INT(result(console, during), last);
+        CHECK_INT(m.count, frame + 1);
+        /* The debugger sees the frame in progress: the hit was on line 60. */
+        CHECK_INT(m.video.status, hits[frame]);
+        CHECK_INT(m.video.bg_palettes[0][1], 33);
+        CHECK_INT(m.video.chr_slots[7], 0);
+        CHECK_INT(m.video.scroll_x, 8);
+        static fes_debug_video_t v;
+        CHECK(fes_debug_get_video(console, &v));
+        CHECK_INT(v.status, hits[frame]);
+        CHECK_INT(v.bg_palettes[0][3], 35); /* Carried over to the next frame. */
+        CHECK_INT(v.scroll_x, 8);
+    }
+    static uint8_t tables[2][FES_PATTERN_TABLE_TILES * FES_TILE_PIXELS];
+    CHECK(fes_debug_get_pattern_table(console, 0U, tables[0]));
+    CHECK(fes_debug_get_pattern_table(console, 1U, tables[1]));
+    CHECK(memcmp(tables[0], tables[1] + 192U * FES_TILE_PIXELS, 64U * FES_TILE_PIXELS) == 0);
+    fes_destroy(console);
+}
+
+/* All callbacks of a frame see the same status, including the one that runs after the picture. */
+static void test_status_in_callbacks(void) {
+    wb_t b;
+    begin_init(&b);
+    (void)API(&b, "fes_bg_clear", 0, 1, 0);
+    (void)API(&b, "fes_spr_set", 0, 50, 60, 1, 0, 0);
+    (void)API(&b, "fes_raster_watch_scanline", 100, 1);
+    wb_end(&b);
+    (void)wb_func(&b, "fes_update", "()");
+    const uint32_t in_update = API0(&b, "fes_video_get_status");
+    (void)API(&b, "fes_apu_dmc_play", 54, 0, 17, 2); /* Ends within the frame. */
+    static const int hits[] = {1, 0, 0, 1, 1, 0};
+    enum { FRAMES = sizeof(hits) / sizeof(hits[0]) };
+    for (int frame = 0; frame < FRAMES; ++frame) {
+        wb_if_frame(&b, frame); /* Without a background there is no hit. */
+        (void)API(
+            &b, "fes_video_set_mask", FES_VIDEO_SHOW_SPRITES | (hits[frame] ? FES_VIDEO_SHOW_BG : 0)
+        );
+        wb_end(&b);
+    }
+    wb_end(&b);
+    (void)wb_func(&b, "fes_on_scanline", "(i)");
+    const uint32_t in_scanline = API0(&b, "fes_video_get_status");
+    wb_end(&b);
+    (void)wb_func(&b, "fes_on_dmc_finish", "()");
+    wb_increment(&b, 0U);
+    const uint32_t in_dmc_finish = API0(&b, "fes_video_get_status");
+    wb_end(&b);
+
+    fes_console_t* console = console_new(false);
+    console_load(console, &b);
+    for (int frame = 0; frame < FRAMES; ++frame) {
+        console_step(console, 1U);
+        const int last = frame == 0 ? 0 : hits[frame - 1];
+        CHECK_INT(peek(console, 0U), frame + 1); /* fes_on_dmc_finish() ran in this frame. */
+        CHECK_INT(result(console, in_update), last);
+        CHECK_INT(result(console, in_scanline), last);
+        CHECK_INT(result(console, in_dmc_finish), last);
+        static fes_debug_video_t v;
+        CHECK(fes_debug_get_video(console, &v));
+        CHECK_INT(v.status, hits[frame]);
+    }
+    fes_destroy(console);
+}
+
 static void test_validation(void) {
     wb_t b;
     wb_init(&b);
@@ -690,6 +1061,11 @@ int main(void) {
     RUN(test_random_scenes);
     RUN(test_splits);
     RUN(test_raster_callbacks);
+    RUN(test_partial_uploads);
+    RUN(test_upload_limit);
+    RUN(test_inspection);
+    RUN(test_raster_inspection);
+    RUN(test_status_in_callbacks);
     RUN(test_validation);
     return test_finish();
 }
