@@ -40,13 +40,21 @@ fes_status_t fes_cart_inspect(const void* data, size_t size, fes_cart_info_t* ou
 
 /*
  * Loads a cartridge and boots it: start section, `_initialize` or `__wasm_call_ctors` if exported,
- * then fes_init(). `data` is copied. Save data starts out as `save_bytes` zeros; restore a previous
- * save with fes_save_import() before the first frame, or pass it to fes_load_cartridge_with_save()
- * if fes_init() must already see it.
+ * then fes_init(). `data` is copied.
  *
- * If the image is rejected or memory runs out, the current cartridge and its save data are untouched.
- * That includes exports with a wrong signature. If the new cartridge crashes while booting,
- * FES_ERR_TRAP is returned and no cartridge is loaded.
+ * Restore a previous save with fes_save_import() before the first frame, or pass it to
+ * fes_load_cartridge_with_save() if fes_init() must already see it. Without non-empty save data
+ * passed that way (so always with fes_load_cartridge()), the `save_bytes` of the metadata is only a
+ * wish: save data starts out as that many zeros, but if the host does not confirm the size, or it
+ * exceeds the limit of the mode, loading still succeeds and the save data is empty (size 0).
+ *
+ * Passed save data is not confirmed. If it exceeds the limit of the mode (FES_SAVE_CONFIRM_BYTES,
+ * or INT32_MAX in developer mode), loading fails with FES_ERR_LIMIT.
+ *
+ * If the image or the save data is rejected, or memory runs out (FES_ERR_OUT_OF_MEMORY, also when
+ * allocating the save data), the current cartridge and its save data are untouched. That includes
+ * exports with a wrong signature. If the new cartridge crashes while booting, FES_ERR_TRAP is
+ * returned and no cartridge is loaded.
  */
 fes_status_t fes_load_cartridge(fes_console_t* console, const void* data, size_t size);
 fes_status_t fes_load_cartridge_with_save(
