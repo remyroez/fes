@@ -2,9 +2,11 @@
 
 対象監査: [`docs/audit-2027-01-02.md`](./audit-2027-01-02.md)（対象コミット `04983d8` / v0.1.0）  
 策定日: 2027-01-02  
-ステータス: **Phase A 完了（全検証通過・未 push / Phase B 以降は未着手）**
+ステータス: **Phase A・Phase B 完了（Phase A は `origin/main` へ push 済み / Phase B は全検証通過・ローカル `main` 統合済み）**
 
-> **実績（2027-01-02）**: Phase A（A-1〜A-6）および A-2 独立監査・テスト補強・最終統合検証（`debug` 31/31、`sanitize` 31/31、`.#web` Emscripten ビルド、全追跡ファイル `gitleaks` 0 件）を完了し、ローカル `main` に 7 コミットとして統合済み（`origin/main` への push は未実施）。
+> **実績（2027-01-02）**:
+> * **Phase A（A-1〜A-6）**: 実装・A-2 独立監査・テスト補強・最終検証（`debug` 31/31、`sanitize` 31/31、`.#web` Emscripten ビルド、全追跡ファイル `gitleaks` 0 件）を完了し、`origin/main` へ push 済み（`ee4dfa8` まで）。
+> * **Phase B（B-1〜B-4）**: 実装・Claude Opus 独立コードレビュー（合格：高・中 0 件）・全プリセット検証（`debug` 31/31、`sanitize` 31/31、`web` 警告ゼロ、`web-tests` Node.js 15/15 合格）を完了し、ローカル `main` へ統合済み（未 push）。
 
 ---
 

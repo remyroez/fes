@@ -71,13 +71,15 @@ fes_add_cart(hello hello.c)   # hello.wasm を作る。ソースは複数指定�
 
 ```sh
 ./build/debug/hosts/sdl3/fes build/debug/examples/carts/hello/hello.fes
+# ビルド出力を自動監視してリロードする場合:
+./build/debug/hosts/sdl3/fes --watch build/debug/examples/carts/hello/hello.fes
 ```
 
 キーは矢印（または WASD）が十字、X が A、Z が B、Enter が Start です。
 
 1. `hello.c` を編集して保存する。
 2. `cmake --build --preset debug`（手動ビルドなら上のコマンド）。
-3. ホストで `File > Reload`。起動し直さずに新しいカートが読み込まれます。
+3. ホストで `File > Reload`（`Ctrl+Shift+R`、macOS は `Command+Shift+R`）。`--watch` 指定時は最初のロード成功後からファイルを監視し、ビルド完了後に自動でリロードされます。起動し直さずに新しいカートが読み込まれます。
 
 確認に使える機能:
 
