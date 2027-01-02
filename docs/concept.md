@@ -63,7 +63,9 @@ MOJO-8 の `Console-8` 相当の NES 風構成を出発点とする（詳細パ�
 
 ## 5. 想定マイルストーン
 
-1. **M0: プロジェクト基盤・MOJO-8 疎通（現在）**
+> 本節は初期構想時の想定マイルストーンです。番号体系は `docs/architecture.md` §6 の実装マイルストーン（M1〜M5）と一致しません。実装済みの実績は [`docs/architecture.md`](./architecture.md) §6 を参照してください。
+
+1. **M0: プロジェクト基盤・MOJO-8 疎通**
    * リポジトリ初期化、Nix Flake + CMake（`find_package` + `FetchContent`）による MOJO-8 疎通テスト、ドキュメント・オーケストレーション体制の整備。
 2. **M1: 仕様確定・アーキテクチャ設計**
    * `docs/spec.md` / `docs/architecture.md` 確定（実行モデル・カートリッジ形式・コア言語・ホスト境界）。

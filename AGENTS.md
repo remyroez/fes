@@ -8,8 +8,8 @@ MOJO-8 を外部ライブラリとして実プロジェクトで活用し、API 
 1. まず以下のドキュメントを読み、現在のコンセプト・MOJO-8 連携方針・確定仕様を把握してから作業すること：
    * `docs/concept.md` — 初期コンセプト・方針・Phase 1 検討論点
    * `docs/mojo8-integration.md` — MOJO-8 の参照リビジョン・組み込み経路・実地試験ログ
-   * `docs/spec.md`（作成後）— 確定仕様書
-   * `docs/architecture.md`（作成後）— アーキテクチャ・モジュール境界設計
+   * `docs/spec.md` — 確定仕様書
+   * `docs/architecture.md` — アーキテクチャ・モジュール境界設計
 2. ドキュメントより実際のコード・ビルド・テスト実行結果を正（Authoritative）として扱い、推測で断定しないこと。
 
 ---

@@ -1,7 +1,7 @@
 # FES (Fantasy Entertainment System) — アーキテクチャ設計書
 
-ステータス: 確定（M1 ベースライン）  
-最終更新: 2026-12-31
+ステータス: 確定（v0.1.0 実装反映済み）  
+最終更新: 2027-01-02
 
 本書は [docs/spec.md](./spec.md) を実現するためのモジュール境界、C11 コア／C++20 ホスト層の責務分離、WAMR および MOJO-8 の統合設計、ビルド・テスト戦略、ならびに実装マイルストーンを定義する。
 
@@ -14,7 +14,7 @@ FES は **プラットフォーム非依存の C11 コンソールコア（`libf
 ```mermaid
 flowchart TD
     subgraph Cartridges["カートリッジ (.wasm / .fes / .fes.png)"]
-        C_GAME["任意言語製 WASM ゲーム\n(C11 sdk/c/fes.h, Rust, Zig 等)"]
+        C_GAME["WASM カートリッジ\n(公式 SDK: C11 sdk/c/fes.h / 他言語は ABI 上可能・未検証)"]
     end
 
     subgraph Hosts["C++20 ホスト層"]
@@ -83,6 +83,7 @@ fes/
 ├── flake.nix / flake.lock
 ├── docs/
 │   ├── concept.md
+│   ├── cart-quickstart.md        # カートリッジ作成クイックスタート
 │   ├── spec.md                   # 確定仕様書
 │   ├── architecture.md           # 本書
 │   └── mojo8-integration.md      # MOJO-8 連携・フィードバックログ
@@ -154,19 +155,21 @@ fes/
 │   │   ├── shell.html            # ページ本体 (読込表示・D&D の案内・デモのボタン)
 │   │   └── sdl3.cmake            # SDL3 の取得とビルド
 │   └── libretro/                 # libretro コア (UI なし)
-│       └── libretro_fes.cpp
+│       └── libretro_fes.c
 ├── sdk/
 │   └── c/
 │       └── fes.h                 # ゲーム開発用リファレンス C11 単一ヘッダ SDK
 ├── tools/
 │   └── fes-pack/                 # CLI ツール (.fes.png 生成・アセット配列変換・検証) と、SDL3 ホストのエディタも使う fes_pack_lib
 ├── tests/
-│   ├── mojo8_smoke.c             # M0 MOJO-8 疎通テスト
+│   ├── mojo8_smoke.c             # MOJO-8 疎通テスト
 │   ├── core/                     # C11 コア単体・結合・境界テスト (ctest)
+│   ├── hosts/                    # ホスト単体・結合・UI テスト (ctest)
 │   └── carts/
 │       └── nes_suite/            # NES 互換性検証テストカートリッジ
 └── examples/
     └── carts/
+        ├── hello/                # 最小サンプルカートリッジ
         └── super_fes_bros/       # マリオ風 3 ステージサンプルゲーム
 ```
 
@@ -296,7 +299,7 @@ typedef struct fes_config {
 * **SRAM の永続化**: カートリッジの起動前に `fes_load_cartridge_with_save()` で渡す（`fes_save_import()` では `fes_init()` に間に合わない）。書き込みは変更がある場合だけで、`fes_save_commit` 要求時（最短 1 秒間隔。起動・リセット中の要求も含め、一時停止中でも回収する）、カートリッジ交換・取り外し・終了時に行う。
   * 保存できないときは交換・終了を中止し、「再試行 / 破棄 / キャンセル」を確認する。既存の SRAM が読めないときは、空データで上書きしないようロードを拒否する。
 * **ステートスロットの画面**: `libfes` のステートは画面を含まないため、スロットファイルの末尾に `FESPIC01`（8 バイト）と 256×240 のパレット番号（61,440 バイト）を付け、一時停止中のロードでも保存時の画面を表示する。`fes_state_load()` は余分な末尾を無視する。この付加データがないファイルもロードでき、次のフレームまで黒画面になる。
-* **カートリッジのサイズ**: 上限を設けない（`spec.md` §3.4。ブラウザ版だけは 256 MiB まで、§4.4）。巨大な無関係のファイルをメモリへ読まないよう、先頭のマジックだけを先に検査する。
+* **カートリッジのサイズ**: 通常モードは全ホスト共通で 256 MiB 上限。開発モードはデスクトップ版のみ無制限（ホスト RAM 許容範囲）、ブラウザ版は 256 MiB 上限（`spec.md` §3.4、§4.4）。巨大な無関係のファイルをメモリへ読まないよう、先頭のマジックだけを先に検査する。
 * **デバッグウィンドウ群**:
   * PPU インスペクタ（パターンテーブル 0/1 テクスチャ、ネームテーブル 2 画面＋スクロール枠、64色＆サブパレット、OAM 64 エントリ表）
   * APU インスペクタ（5 チャンネル状態、Direct/SFX/BGM 所有表示、スイープを反映した周期と周波数、音量・エンベロープ・カウンタ・DAC の実際の値、オシロスコープ波形表示）。文字列への変換は ImGui に依存しない `apu_view` に分け、`fes_test_host_logic` で検証する
@@ -408,7 +411,7 @@ typedef struct fes_config {
 | マイルストーン | ゴール | 主な成果物 |
 | :--- | :--- | :--- |
 | **M1: 仕様・設計確定（完了）** | 実行モデル・ABI・カートリッジ形式・ホスト境界の合意 | `docs/spec.md`, `docs/architecture.md`, `docs/mojo8-integration.md` 更新 |
-| **M2: C11 コア + WAMR + テストカートリッジ** | ヘッドレスで WASM カートリッジが動作し、全 PPU/APU/CHR/SRAM/ステート検証が `ctest` (debug + sanitize) で通る | `core/` (`libfes`), `sdk/c/fes.h`, `tests/carts/nes_suite`, コア単体/結合テスト, Codex メモリ＆決定論監査 |
-| **M3: SDL3 + ImGui スタンドアローン（プレイ＆デバッガ）** | デスクトップで `nes_suite` が遊べ、メニュー・ステート S/L・SRAM 確認ダイアログ・PPU/APU デバッガが動く | `hosts/common/`, `hosts/sdl3/`（プレイ＆デバッグ機能）, `tools/fes-pack`（`.fes.png` 生成） |
-| **M4: 内蔵エディタ + サンプルゲーム** | 5 種内蔵エディタ（JSON/バイナリ/配列変換）と、マリオ風 3 ステージゲームが完成 | `hosts/sdl3/editors/`, `examples/carts/super_fes_bros/` |
-| **M5: Emscripten + libretro + 総合監査** | ブラウザ版と RetroArch コアが動作し、全ホスト間セーブステート互換を確認、MOJO-8 フィードバックを総括 | `hosts/web/`, `hosts/libretro/`, Codex 総合セキュリティ／UB／互換性監査 |
+| **M2: C11 コア + WAMR + テストカートリッジ（完了）** | ヘッドレスで WASM カートリッジが動作し、全 PPU/APU/CHR/SRAM/ステート検証が `ctest` (debug + sanitize) で通る | `core/` (`libfes`), `sdk/c/fes.h`, `tests/carts/nes_suite`, コア単体/結合テスト, Codex メモリ＆決定論監査 |
+| **M3: SDL3 + ImGui スタンドアローン（プレイ＆デバッガ）（完了）** | デスクトップで `nes_suite` が遊べ、メニュー・ステート S/L・SRAM 確認ダイアログ・PPU/APU デバッガが動く | `hosts/common/`, `hosts/sdl3/`（プレイ＆デバッグ機能）, `tools/fes-pack`（`.fes.png` 生成） |
+| **M4: 内蔵エディタ + サンプルゲーム（完了）** | 5 種内蔵エディタ（JSON/バイナリ/配列変換）と、マリオ風 3 ステージゲームが完成 | `hosts/sdl3/editors/`, `examples/carts/super_fes_bros/` |
+| **M5: Emscripten + libretro + 総合監査（完了）** | ブラウザ版と RetroArch コアが動作し、全ホスト間セーブステート互換を確認、MOJO-8 フィードバックを総括 | `hosts/web/`, `hosts/libretro/`, Codex 総合セキュリティ／UB／互換性監査 |

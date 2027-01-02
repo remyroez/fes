@@ -14,6 +14,10 @@ NES 風のビデオ（PPU）およびオーディオ（APU）制約を備えた�
   * **ステート保存**: MOJO-8 のゼロアロケーション・決定論的ステートシリアライズによるセーブステート／リワインド基盤
 * **マルチプラットフォーム統一実行（全ホスト間セーブステート互換）**
   * 同一の C11 コンソールコア（`libfes` + WAMR + MOJO-8）を **SDL3 デスクトップ（5 種内蔵エディタ＋デバッガ）**、**WebAssembly ブラウザ版（Emscripten）**、**libretro コア（RetroArch）** の全 3 ホストで統一実行。
+* **カートリッジ SDK**
+  * 公式サポートは C11 の [`sdk/c/fes.h`](./sdk/c/fes.h)。他言語は標準 WASM ABI 経由で理論上利用可能ですが、未検証です。
+* **v0.1 の信頼モデル**
+  * 現行のデスクトップ／ブラウザホストは UI スレッドからコアを分離していないため、v0.1 は信頼できるカートリッジの実行を前提としています（詳細: [`docs/spec.md`](./docs/spec.md) §3.4）。
 
 ## 開発環境・クイックスタート
 
@@ -86,11 +90,12 @@ ctest --preset debug
 
 ## ドキュメント
 
-* [`AGENTS.md`](./AGENTS.md) — 開発体制（Orca オーケストレーション役割分担・モデル切替基準）と作業ルール
+* [`docs/cart-quickstart.md`](./docs/cart-quickstart.md) — カートリッジ作成クイックスタート
 * [`docs/spec.md`](./docs/spec.md) — 確定仕様書（ハードウェア制約・WASM ランタイム ABI・カートリッジ形式・ホスト仕様）
-* [`docs/architecture.md`](./docs/architecture.md) — アーキテクチャ・モジュール境界設計
 * [`docs/concept.md`](./docs/concept.md) — 初期コンセプト・ハードウェア仕様・Phase 1 確定論点
+* [`docs/architecture.md`](./docs/architecture.md) — アーキテクチャ・モジュール境界設計
 * [`docs/mojo8-integration.md`](./docs/mojo8-integration.md) — MOJO-8 組み込み方針・実地試験チェックリスト・フィードバック記録
+* [`AGENTS.md`](./AGENTS.md) — 開発体制（Orca オーケストレーション役割分担・モデル切替基準）と作業ルール（開発者・エージェント向け）
 
 ## ライセンス
 
