@@ -112,9 +112,15 @@
       [hidden] {
         display: none !important;
       }
+      .narrow-hint {
+        display: none;
+      }
       @media (max-width: 700px), (max-height: 420px) {
         .hint {
           display: none;
+        }
+        .narrow-hint {
+          display: inline;
         }
       }
     </style>
@@ -133,6 +139,7 @@
     <footer>
       <div id="demos"></div>
       <span>Trusted cartridges only.</span>
+      <span class="narrow-hint">Keyboard or gamepad recommended</span>
       <span class="hint">Drop a cartridge anywhere, or use File &gt; Open Cartridge.</span>
       <span class="hint">
         <kbd>&larr;&uarr;&darr;&rarr;</kbd> move &nbsp; <kbd>X</kbd> A &nbsp; <kbd>Z</kbd> B &nbsp;
