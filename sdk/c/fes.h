@@ -371,6 +371,146 @@ static inline int32_t fes_spr_draw(
     return fes_spr_set(index, x, y, tile, pal, flags);
 }
 
+/*
+ * Rectangles of a nametable, built on fes_bg_set_tile() and fes_bg_set_attr().
+ *
+ * All arguments, and all the values to be written, are checked before the first
+ * write, so a call that they make fail changes nothing. An error of the console
+ * (FES_ERR_BAD_CONTEXT in a raster callback) is returned as soon as it occurs.
+ * A rectangle must lie inside its nametable; it never wraps into another one.
+ * An empty one (w == 0 or h == 0) is allowed anywhere up to the far edges and
+ * writes nothing.
+ *
+ * Source rows are `stride` bytes apart. `stride` must be at least `w`, even for
+ * a single row or an empty rectangle (FES_ERR_INVALID_ARG); 0 is not a
+ * shorthand. The source may be NULL only if the rectangle is empty, and
+ * otherwise must lie inside linear memory (FES_ERR_FAULT).
+ */
+
+/* Checks a rectangle against a `cols` x `rows` area of nametable `nt`. */
+static inline int32_t fes_rect_check_(
+    int32_t nt, int32_t x, int32_t y, int32_t w, int32_t h, int32_t cols, int32_t rows
+) {
+    if (nt < 0 || nt > 1) {
+        return FES_ERR_OUT_OF_RANGE;
+    }
+    if (w < 0 || h < 0) {
+        return FES_ERR_INVALID_ARG;
+    }
+    /* Subtractions: x + w could overflow. */
+    if (x < 0 || y < 0 || x > cols || y > rows || w > cols - x || h > rows - y) {
+        return FES_ERR_OUT_OF_RANGE;
+    }
+    return FES_OK;
+}
+
+/* Checks the source of a non-empty rectangle, with 0 < w <= stride and h > 0. */
+static inline int32_t
+fes_rect_check_source_(const uint8_t* source, int32_t w, int32_t h, int32_t stride) {
+    if (source == NULL) {
+        return FES_ERR_FAULT;
+    }
+    /* The source spans (h - 1) * stride + w bytes, which must not overflow. */
+    if (h > 1 && stride > (INT32_MAX - w) / (h - 1)) {
+        return FES_ERR_OUT_OF_RANGE;
+    }
+#if defined(__wasm__)
+    /* Reading past the end of memory would trap, possibly after some writes. */
+    const uint64_t end = (uint64_t)(uintptr_t)source + (uint64_t)((h - 1) * stride + w);
+    if (end > (uint64_t)__builtin_wasm_memory_size(0) * 65536U) {
+        return FES_ERR_FAULT;
+    }
+#endif
+    return FES_OK;
+}
+
+/* Copies w x h tiles to (tx, ty). */
+static inline int32_t fes_bg_write_tile_rect(
+    int32_t nt, int32_t tx, int32_t ty, int32_t w, int32_t h, const uint8_t* tiles, int32_t stride
+) {
+    int32_t status = fes_rect_check_(nt, tx, ty, w, h, FES_NAMETABLE_COLS, FES_NAMETABLE_ROWS);
+    if (status != FES_OK) {
+        return status;
+    }
+    if (stride < w) {
+        return FES_ERR_INVALID_ARG;
+    }
+    if (w == 0 || h == 0) {
+        return FES_OK;
+    }
+    status = fes_rect_check_source_(tiles, w, h, stride);
+    if (status != FES_OK) {
+        return status;
+    }
+    for (int32_t row = 0; row < h; ++row) {
+        for (int32_t col = 0; col < w; ++col) {
+            status = fes_bg_set_tile(nt, tx + col, ty + row, tiles[row * stride + col]);
+            if (status != FES_OK) {
+                return status;
+            }
+        }
+    }
+    return FES_OK;
+}
+
+/* Fills w x h tiles at (tx, ty) with one tile. */
+static inline int32_t
+fes_bg_fill_tile_rect(int32_t nt, int32_t tx, int32_t ty, int32_t w, int32_t h, uint8_t tile) {
+    int32_t status = fes_rect_check_(nt, tx, ty, w, h, FES_NAMETABLE_COLS, FES_NAMETABLE_ROWS);
+    if (status != FES_OK) {
+        return status;
+    }
+    for (int32_t row = 0; row < h; ++row) {
+        for (int32_t col = 0; col < w; ++col) {
+            status = fes_bg_set_tile(nt, tx + col, ty + row, tile);
+            if (status != FES_OK) {
+                return status;
+            }
+        }
+    }
+    return FES_OK;
+}
+
+/*
+ * Copies w x h palettes (0..3) to the 16x16 pixel blocks at (bx, by). If any of
+ * them is greater than 3, returns FES_ERR_OUT_OF_RANGE. The bytes that `stride`
+ * skips are not looked at.
+ */
+static inline int32_t fes_bg_write_attr_rect(
+    int32_t nt, int32_t bx, int32_t by, int32_t w, int32_t h, const uint8_t* attrs, int32_t stride
+) {
+    int32_t status = fes_rect_check_(nt, bx, by, w, h, FES_ATTRIBUTE_COLS, FES_ATTRIBUTE_ROWS);
+    if (status != FES_OK) {
+        return status;
+    }
+    if (stride < w) {
+        return FES_ERR_INVALID_ARG;
+    }
+    if (w == 0 || h == 0) {
+        return FES_OK;
+    }
+    status = fes_rect_check_source_(attrs, w, h, stride);
+    if (status != FES_OK) {
+        return status;
+    }
+    for (int32_t row = 0; row < h; ++row) {
+        for (int32_t col = 0; col < w; ++col) {
+            if (attrs[row * stride + col] > 3) {
+                return FES_ERR_OUT_OF_RANGE;
+            }
+        }
+    }
+    for (int32_t row = 0; row < h; ++row) {
+        for (int32_t col = 0; col < w; ++col) {
+            status = fes_bg_set_attr(nt, bx + col, by + row, attrs[row * stride + col]);
+            if (status != FES_OK) {
+                return status;
+            }
+        }
+    }
+    return FES_OK;
+}
+
 /* Plays a MIDI note on pulse channel 0 or 1 until the channel is changed or released. */
 static inline int32_t fes_pulse_note(int32_t channel, int32_t note, int32_t duty, int32_t volume) {
     const int32_t period = fes_apu_note_to_period(FES_NOTE_PULSE, note);

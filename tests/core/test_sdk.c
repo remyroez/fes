@@ -69,6 +69,35 @@ static void test_constants(void) {
     }
 }
 
+/* What check_rectangles() of sdk_check.c should leave in the nametables. */
+static void check_rectangles(const fes_console_t* console) {
+    static uint8_t tiles[FES_NAMETABLE_COUNT][FES_NAMETABLE_TILES];
+    static uint8_t attributes[FES_NAMETABLE_COUNT][FES_ATTRIBUTE_BLOCKS];
+    for (size_t i = 0U; i < 3U; ++i) {
+        tiles[0][5U * FES_NAMETABLE_COLS + 4U + i] = (uint8_t)(1U + i);
+        tiles[0][6U * FES_NAMETABLE_COLS + 4U + i] = (uint8_t)(4U + i);
+        tiles[1][i] = 0x55U;
+        tiles[1][FES_NAMETABLE_COLS + i] = 0x55U;
+    }
+    for (size_t i = 0U; i < 2U; ++i) {
+        tiles[1][28U * FES_NAMETABLE_COLS + 30U + i] = (uint8_t)(7U + i);
+        tiles[1][29U * FES_NAMETABLE_COLS + 30U + i] = (uint8_t)(9U + i);
+    }
+    tiles[0][FES_NAMETABLE_TILES - 1U] = 0xFFU;
+    attributes[0][13U * FES_ATTRIBUTE_COLS + 14U] = 1U;
+    attributes[0][13U * FES_ATTRIBUTE_COLS + 15U] = 2U;
+    attributes[0][14U * FES_ATTRIBUTE_COLS + 14U] = 3U;
+    attributes[0][14U * FES_ATTRIBUTE_COLS + 15U] = 1U;
+    attributes[1][0] = 1U;
+    attributes[1][1] = 2U;
+
+    static fes_debug_video_t video;
+    REQUIRE(fes_debug_get_video(console, &video));
+    CHECK(memcmp(video.tiles, tiles, sizeof(tiles)) == 0);
+    CHECK(memcmp(video.attributes, attributes, sizeof(attributes)) == 0);
+    CHECK_INT(video.backdrop, 0x21);
+}
+
 /* tests/core/carts/sdk_check.c verifies itself and logs what is wrong. */
 static void test_cartridge(const char* path) {
     bytes_t module = read_file(path);
@@ -83,6 +112,7 @@ static void test_cartridge(const char* path) {
     CHECK(strcmp(info->title, "SDK \"check\"") == 0);
     CHECK_INT(fes_set_input(console, 0U, FES_BTN_A | FES_BTN_LEFT), FES_OK);
     console_step(console, 1U);
+    check_rectangles(console);
     fes_debug_audio_t audio;
     CHECK(fes_debug_get_audio(console, &audio));
     CHECK_INT(audio.channels[FES_APU_PULSE1].vol_env, 0x1C);
