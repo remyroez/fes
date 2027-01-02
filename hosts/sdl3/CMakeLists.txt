@@ -2,6 +2,7 @@
 add_library(
   fes_sdl3_support
   STATIC
+    cart_watcher.cpp
     cli.cpp
     editors/bgm_editor.cpp
     editors/chr_editor.cpp

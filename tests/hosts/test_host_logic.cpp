@@ -3,6 +3,7 @@
 #include "host_test.hpp"
 
 #include "apu_view.hpp"
+#include "cart_watcher.hpp"
 #include "cli.hpp"
 #include "config_file.hpp"
 #include "frame_clock.hpp"
@@ -206,12 +207,91 @@ void test_command_line() {
     CHECK(parse({"--data-dir=here", "a.wasm"}).data_dir == "here");
     CHECK(parse({"--", "--dev"}).cartridge == "--dev");
     CHECK(parse({"--help"}).help);
+    CHECK(!none.watch);
+    CHECK(parse({"a.fes", "--watch"}).watch);
+    CHECK(parse({"--watch"}).error.empty());
+    CHECK(!parse({"--watch=yes"}).error.empty());
+    CHECK(std::string_view(kUsage).find("--watch") != std::string_view::npos);
 
     CHECK(!parse({"--data-dir"}).error.empty());
     CHECK(!parse({"--data-dir="}).error.empty());
     CHECK(!parse({"--unknown"}).error.empty());
     CHECK(!parse({"a.fes", "b.fes"}).error.empty());
     CHECK(!parse({""}).error.empty());
+}
+
+/* ---- Watching the cartridge ---- */
+
+constexpr std::uint64_t kMs = 1'000'000;
+
+FileSnapshot snapshot(int version, std::uintmax_t size = 100) {
+    return {std::filesystem::file_time_type(std::filesystem::file_time_type::duration(version)), size};
+}
+
+void test_watch_settles() {
+    CartWatcher watcher;
+    CHECK(!watcher.update("a", snapshot(1), 0, true)); // As loaded.
+    CHECK(!watcher.update("a", snapshot(1), 1000 * kMs, true));
+    // Still being written: every change starts the wait again.
+    CHECK(!watcher.update("a", snapshot(2, 10), 1100 * kMs, true));
+    CHECK(!watcher.update("a", snapshot(2, 20), 1250 * kMs, true));
+    CHECK(!watcher.update("a", snapshot(2, 20), 1449 * kMs, true));
+    CHECK(watcher.update("a", snapshot(2, 20), 1450 * kMs, true));
+    CHECK(!watcher.update("a", snapshot(2, 20), 9000 * kMs, true)); // Once.
+    // The size alone is enough.
+    CHECK(!watcher.update("a", snapshot(2, 30), 9100 * kMs, true));
+    CHECK(watcher.update("a", snapshot(2, 30), 9300 * kMs, true));
+}
+
+void test_watch_missing_file() {
+    CartWatcher watcher;
+    CHECK(!watcher.update("a", snapshot(1), 0, true));
+    CHECK(!watcher.update("a", std::nullopt, 100 * kMs, true));
+    CHECK(!watcher.update("a", std::nullopt, 5000 * kMs, true));
+    CHECK(!watcher.update("a", snapshot(2, 0), 5100 * kMs, true)); // Created, nothing in it yet.
+    CHECK(!watcher.update("a", snapshot(2, 0), 9000 * kMs, true));
+    CHECK(!watcher.update("a", snapshot(3), 9100 * kMs, true));
+    CHECK(watcher.update("a", snapshot(3), 9300 * kMs, true));
+    // Gone and back unchanged.
+    CHECK(!watcher.update("a", std::nullopt, 9400 * kMs, true));
+    CHECK(!watcher.update("a", snapshot(3), 9500 * kMs, true));
+    CHECK(!watcher.update("a", snapshot(3), 9900 * kMs, true));
+}
+
+void test_watch_held_back() {
+    CartWatcher watcher;
+    CHECK(!watcher.update("a", snapshot(1), 0, false));
+    CHECK(!watcher.update("a", snapshot(2), 100 * kMs, false));
+    CHECK(!watcher.update("a", snapshot(2), 900 * kMs, false));
+    CHECK(watcher.update("a", snapshot(2), 901 * kMs, true));
+}
+
+void test_watch_follows_the_cartridge() {
+    CartWatcher watcher;
+    CHECK(!watcher.update("a", snapshot(1), 0, true));
+    CHECK(!watcher.update("a", snapshot(2), 100 * kMs, true));
+    CHECK(!watcher.update("b", snapshot(7), 400 * kMs, true)); // Another one was opened.
+    CHECK(!watcher.update("b", snapshot(7), 900 * kMs, true));
+    CHECK(!watcher.update("b", snapshot(8), 1000 * kMs, true));
+    CHECK(watcher.update("b", snapshot(8), 1200 * kMs, true));
+    CHECK(!watcher.update("", std::nullopt, 1300 * kMs, true)); // Ejected.
+    CHECK(!watcher.update("", std::nullopt, 2000 * kMs, true));
+    CHECK(!watcher.update("b", snapshot(9), 2100 * kMs, true));
+    CHECK(!watcher.update("b", snapshot(9), 2500 * kMs, true));
+}
+
+void test_file_snapshot() {
+    const fes::host::test::TemporaryDirectory directory;
+    const std::filesystem::path file = directory.path() / "a.fes";
+    const std::string path = path_to_utf8(file);
+    CHECK(!file_snapshot(""));
+    CHECK(!file_snapshot(path));
+    CHECK(!file_snapshot(path_to_utf8(directory.path())));
+    const std::array<std::uint8_t, 3> bytes{1, 2, 3};
+    REQUIRE(write_file_atomic(file, bytes).ok());
+    const auto found = file_snapshot(path);
+    REQUIRE(found.has_value());
+    CHECK_INT(found->size, 3);
 }
 
 /* ---- PPU views ---- */
@@ -380,6 +460,11 @@ int main() {
     RUN(test_settings);
     RUN(test_config_file);
     RUN(test_command_line);
+    RUN(test_watch_settles);
+    RUN(test_watch_missing_file);
+    RUN(test_watch_held_back);
+    RUN(test_watch_follows_the_cartridge);
+    RUN(test_file_snapshot);
     RUN(test_visible_rects);
     RUN(test_nametable_views);
     RUN(test_pattern_view);

@@ -50,6 +50,7 @@ struct App {
     bool dialog_stays_open = false; // Otherwise, the user cancels at once.
     bool dialog_is_open = false;
     std::uint64_t dialogs_shown = 0; // Those of the editors. The shell must notice its own anyway.
+    ShellExtension* extension = nullptr; // Takes effect at the next start().
     std::optional<AppShell> shell;
 
     // Uses files unless there is a `replacement`.
@@ -72,6 +73,7 @@ struct App {
                         ++prompts;
                         return true;
                     },
+                .extension = extension,
             },
             dev_mode
         );
@@ -299,6 +301,110 @@ void test_hotkeys() {
     app.key(SDL_SCANCODE_F10); // Pauses first.
     app.run(1);
     CHECK(app.shell->paused());
+}
+
+// Only says whether one of its windows has the focus.
+class FocusedEditor final : public ShellExtension {
+public:
+    bool focused = false;
+
+    void update(std::uint64_t, const Settings&) override {}
+    void draw_menus() override {}
+    void draw(const Session&, ShellRequests&) override {}
+    [[nodiscard]] std::span<const char* const> docked_windows() const override { return {}; }
+    [[nodiscard]] bool wants_keyboard() const override { return focused; }
+    [[nodiscard]] bool open_file(const std::string&) override { return false; }
+    [[nodiscard]] bool may_quit() override { return true; }
+    void reset_textures() override {}
+};
+
+void test_reload_hotkey() {
+    const auto ctrl_shift = static_cast<SDL_Keymod>(SDL_KMOD_LCTRL | SDL_KMOD_LSHIFT);
+    const auto gui_shift = static_cast<SDL_Keymod>(SDL_KMOD_LGUI | SDL_KMOD_RSHIFT);
+    FocusedEditor editor;
+    App app;
+    app.shell.reset();
+    app.extension = &editor;
+    app.start();
+    app.key(SDL_SCANCODE_R, ctrl_shift); // Nothing to reload.
+    app.run(3);
+    CHECK(!app.shell->session().has_cartridge());
+    CHECK(!ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup));
+
+    const std::filesystem::path file = app.directory.path() / "game.fes";
+    app.shell->open_cartridge(write_cart(file, counter_cart(false)));
+    app.run(20);
+    CHECK(app.frames() >= 15U);
+
+    // The file on disk is read again, which a reset would not do.
+    (void)write_cart(file, backdrop_cart());
+    const auto reloaded = [&app] {
+        app.run(3);
+        return app.frames() <= 3U;
+    };
+    editor.focused = true;
+    app.key(SDL_SCANCODE_R, ctrl_shift);
+    CHECK(!reloaded());
+    editor.focused = false;
+    app.dialog_is_open = true;
+    app.run(1);
+    app.key(SDL_SCANCODE_R, ctrl_shift);
+    app.dialog_is_open = false;
+    CHECK(!reloaded());
+    app.shell->show_error("Something else");
+    app.run(2);
+    app.key(SDL_SCANCODE_R, ctrl_shift); // A modal is open.
+    CHECK(!reloaded());
+    app.shell.reset();
+    app.start();
+    app.shell->open_cartridge(path_to_utf8(file));
+    app.run(20);
+
+    app.key(SDL_SCANCODE_R, ctrl_shift);
+    CHECK(reloaded());
+    app.run(20);
+    app.key(SDL_SCANCODE_R, gui_shift); // Command on macOS.
+    CHECK(reloaded());
+}
+
+// What --watch relies on.
+void test_auto_reload() {
+    App app;
+    app.run(2);
+    CHECK(!app.shell->can_auto_reload()); // Nothing to reload.
+    const std::filesystem::path file = app.directory.path() / "game.fes";
+    const std::string path = write_cart(file, counter_cart(false));
+    app.shell->open_cartridge(path);
+    CHECK(!app.shell->can_auto_reload()); // Something else comes first.
+    app.run(10);
+    CHECK(app.shell->can_auto_reload());
+
+    app.dialog_is_open = true; // Before update() has noticed it.
+    CHECK(!app.shell->can_auto_reload());
+    app.dialog_is_open = false;
+    app.shell->show_error("Something else");
+    CHECK(!app.shell->can_auto_reload());
+    app.shell.reset();
+    app.start();
+    app.shell->open_cartridge(path);
+    app.run(10);
+
+    // A broken build is reported, and the next one replaces both it and the message.
+    REQUIRE(write_file_atomic(file, Bytes{'n', 'o'}).ok());
+    app.shell->reload_cartridge();
+    app.run(3);
+    CHECK(app.shell->session().has_cartridge());
+    CHECK(ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup));
+    CHECK(app.shell->can_auto_reload());
+    (void)write_cart(file, counter_cart(false));
+    app.shell->reload_cartridge();
+    app.run(5);
+    CHECK(!ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup));
+    CHECK(app.frames() >= 3U && app.frames() <= 5U);
+
+    app.shell->request_quit();
+    app.run(1);
+    CHECK(!app.shell->can_auto_reload());
 }
 
 void test_quit_stores_everything() {
@@ -785,6 +891,8 @@ int main(int argc, char* argv[]) {
         RUN(test_play);
         RUN(test_dev_mode_badge);
         RUN(test_hotkeys);
+        RUN(test_reload_hotkey);
+        RUN(test_auto_reload);
         RUN(test_quit_stores_everything);
         RUN(test_store_everything_and_go_on);
         RUN(test_quit_with_unsaved_data);

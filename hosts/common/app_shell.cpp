@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdio>
 #include <exception>
+#include <string_view>
 #include <utility>
 
 namespace fes::host {
@@ -225,6 +226,25 @@ void AppShell::open_cartridge(std::string path) {
     commands_.push_back({.kind = Command::Kind::load, .path = std::move(path)});
 }
 
+void AppShell::reload_cartridge() {
+    if (session_.can_reload()) {
+        push(Command::Kind::reload);
+    }
+}
+
+bool AppShell::can_auto_reload() const {
+    // native_dialog_open_ is only as fresh as the last update().
+    if (should_quit_ || !commands_.empty() || blocked_command_ || native_dialog_open_ ||
+        (platform_.is_native_dialog_open && platform_.is_native_dialog_open()) ||
+        (!error_.empty() && !error_is_from_load_)) {
+        return false;
+    }
+    const ImGuiWindow* modal = ImGui::GetTopMostPopupModal();
+    return session_.can_reload() &&
+           (modal == nullptr ||
+            (error_is_from_load_ && std::string_view(modal->Name) == kErrorPopup));
+}
+
 bool AppShell::needs_file(const std::string& path) const {
     const auto loads = [&path](const Command& command) {
         return command.kind == Command::Kind::load && command.path == path;
@@ -313,7 +333,11 @@ void AppShell::finish(const Command& command, SessionResult result) {
     case Command::Kind::reload:
         if (!result.ok()) {
             show_error("Cannot load the cartridge: " + result.message);
+            error_is_from_load_ = true;
         } else {
+            if (std::exchange(error_is_from_load_, false)) {
+                error_.clear(); // It is about an older file.
+            }
             notify("Loaded " + session_.title());
         }
         if (result.ok() || !session_.has_cartridge()) {
@@ -379,6 +403,7 @@ void AppShell::set_paused(bool paused) {
 void AppShell::show_error(std::string message) {
     SDL_Log("%s", message.c_str());
     error_ = std::move(message);
+    error_is_from_load_ = false;
 }
 
 void AppShell::notify(std::string message) {
@@ -559,7 +584,7 @@ void AppShell::handle_key(const SDL_KeyboardEvent& key) {
         return;
     }
     const bool has_cartridge = session_.has_cartridge();
-    const bool taken = keyboard_is_taken(); // Only shortcuts with Ctrl work everywhere.
+    const bool taken = keyboard_is_taken(); // Only Ctrl+O and Ctrl+R work everywhere.
     if (key.key == SDLK_F10 && has_cartridge && !taken) {
         push(Command::Kind::step); // Holding the key runs in slow motion.
         return;
@@ -570,6 +595,10 @@ void AppShell::handle_key(const SDL_KeyboardEvent& key) {
     if ((key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) != 0) { // Command on macOS.
         if (key.key == SDLK_O && platform_.show_open_dialog) {
             show_open_dialog();
+        } else if (key.key == SDLK_R && (key.mod & SDL_KMOD_SHIFT) != 0) {
+            if (!taken) {
+                reload_cartridge();
+            }
         } else if (key.key == SDLK_R && has_cartridge) {
             push(Command::Kind::reset);
         }
@@ -672,8 +701,8 @@ void AppShell::draw_file_menu() {
         }
         ImGui::EndMenu();
     }
-    if (ImGui::MenuItem("Reload", nullptr, false, session_.can_reload())) {
-        push(Command::Kind::reload);
+    if (ImGui::MenuItem("Reload", "Ctrl+Shift+R", false, session_.can_reload())) {
+        reload_cartridge();
     }
     if (ImGui::MenuItem("Eject", nullptr, false, has_cartridge)) {
         push(Command::Kind::eject);
@@ -933,8 +962,9 @@ void AppShell::draw_dialogs() {
     ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5F, 0.5F));
     if (ImGui::BeginPopupModal(kErrorPopup, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         wrapped_text(error_);
-        if (ImGui::Button("OK")) {
+        if (ImGui::Button("OK") || error_.empty()) {
             error_.clear();
+            error_is_from_load_ = false;
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();

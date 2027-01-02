@@ -15,12 +15,13 @@ const char* const kUsage =
     "  --data-dir <dir>  Where to keep save data, save states, and settings\n"
     "                    (default: the application data directory of the system)\n"
     "  --dev             Load cartridges in developer mode, with raised limits\n"
+    "  --watch           Reload the cartridge when its file changes\n"
     "  --help            Show this text\n"
     "\n"
     "Default keys (player 1): arrow keys or WASD, Z = B, X = A, Right Shift = Select,\n"
     "Enter = Start\n"
     "Hotkeys: F5 quick save, F7 quick load, Space or P pause, F10 step one frame,\n"
-    "Ctrl+R reset, Ctrl+O open a cartridge\n";
+    "Ctrl+R reset, Ctrl+Shift+R reload, Ctrl+O open a cartridge\n";
 
 CliOptions parse_command_line(std::span<const char* const> args) {
     constexpr std::string_view kDataDirAssign = "--data-dir=";
@@ -54,6 +55,8 @@ CliOptions parse_command_line(std::span<const char* const> args) {
             options.help = true;
         } else if (arg == "--dev") {
             options.dev_mode = true;
+        } else if (arg == "--watch") {
+            options.watch = true;
         } else if (arg == "--data-dir") {
             ++i;
             set_data_dir(i < args.size() ? std::string_view(args[i]) : std::string_view());

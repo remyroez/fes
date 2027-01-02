@@ -91,6 +91,12 @@ public:
     void open_audio();
 
     void open_cartridge(std::string path);
+    // Like File > Reload. Does nothing without a file to reload.
+    void reload_cartridge();
+    // Whether a reload that the user has not just asked for may happen now: not while quitting, while
+    // another command waits, or while the user has to answer a question. The message about a cartridge
+    // that could not be loaded does not count, because a newer file may well fix that.
+    [[nodiscard]] bool can_auto_reload() const;
     // Shows a problem of the host until the user dismisses it. The game waits.
     void show_error(std::string message);
     // Shows a line of text over the picture for a moment.
@@ -212,7 +218,9 @@ private:
     std::vector<Command> commands_;
     std::optional<Command> blocked_command_; // Waits for a decision about lost save data.
     std::string blocked_reason_;
-    std::string error_; // Shown until it is dismissed.
+    // Shown until it is dismissed, or, if it says why loading has failed, until loading succeeds.
+    std::string error_;
+    bool error_is_from_load_ = false;
     std::string crash_; // Why the cartridge has stopped.
     std::string notice_;
     std::uint64_t notice_until_ns_ = 0;

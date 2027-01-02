@@ -2,6 +2,7 @@
 // hosts/common.
 
 #include "app_shell.hpp"
+#include "cart_watcher.hpp"
 #include "cli.hpp"
 #include "editors/editor_suite.hpp"
 #include "file_dialogs.hpp"
@@ -25,6 +26,7 @@
 namespace {
 
 using fes::host::AppShell;
+using fes::host::CartWatcher;
 using fes::host::CliOptions;
 using fes::host::EditorSuite;
 using fes::host::FileDialogs;
@@ -159,6 +161,11 @@ void run(const CliOptions& options) {
         shell.open_cartridge(*options.cartridge);
     }
 
+    std::optional<CartWatcher> watcher;
+    if (options.watch) {
+        watcher.emplace();
+    }
+
     std::uint64_t last = SDL_GetTicksNS();
     while (!shell.should_quit()) {
         SDL_Event event;
@@ -167,6 +174,14 @@ void run(const CliOptions& options) {
         }
         dialogs.poll();
         const std::uint64_t now = SDL_GetTicksNS();
+        if (watcher) {
+            const std::string& path = shell.session().path();
+            if (watcher->update(
+                    path, fes::host::file_snapshot(path), now, shell.can_auto_reload()
+                )) {
+                shell.reload_cartridge();
+            }
+        }
         shell.update(now - last);
         last = now;
         shell.draw();
