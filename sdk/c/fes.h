@@ -1,13 +1,27 @@
 /*
- * FES cartridge SDK: single header for C11 (and C++), no libc needed.
+ * FES cartridge SDK: a single header for C11, no libc needed. C11 is the only officially supported
+ * language; C++ is untested.
  *
  *     #include <fes.h>
  *
  *     FES_EXPORT(fes_init) void fes_init(void) { ... }
  *     FES_EXPORT(fes_update) void fes_update(void) { ... }
  *
- *     clang --target=wasm32-unknown-unknown -std=c11 -O2 -ffreestanding -nostdlib -mbulk-memory
- *           -Wl,--no-entry -Wl,--export-memory -Wl,-z,stack-size=16384 -o game.fes game.c
+ * Compilers may call memcpy(), memmove(), memset(), and memcmp() on their own. Define
+ * FES_IMPLEMENT_MEM before including this header in exactly one source file to provide them.
+ *
+ * Building a cartridge, from the repository root, in the Nix devShell (it does not put the wasm32
+ * clang on PATH, but passes it in $FES_WASM_CLANG, and the linker in $FES_WASM_LD):
+
+"$FES_WASM_CLANG" --target=wasm32-unknown-unknown -std=c11 -O2 -ffreestanding \
+    -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror -mbulk-memory -I sdk/c \
+    -nostdlib "-fuse-ld=$FES_WASM_LD" \
+    -Wl,--no-entry -Wl,--export-memory -Wl,-z,stack-size=16384 \
+    -o hello.fes examples/carts/hello/hello.c
+
+ * Without Nix, use a clang with the wasm32 target (with wasm-ld on PATH) in place of
+ * "$FES_WASM_CLANG", and leave out -fuse-ld. With CMake, use fes_add_cart() of cmake/FesCart.cmake.
+ * docs/cart-quickstart.md walks through all of it.
  *
  * Functions that return int32_t return FES_OK (0) or a negative FES_ERR_* code unless noted. A
  * pointer that leaves linear memory gives FES_ERR_FAULT, never a crash. The complete description is
@@ -339,7 +353,9 @@ static inline void fes_log_str(const char* text) {
 
 /*
  * Like fes_spr_set(), but hides sprites whose corner is off the screen, so any position is valid.
- * A sprite therefore disappears as soon as it touches the left or top edge.
+ * A sprite therefore disappears as soon as it touches the left or top edge. With
+ * FES_MASK_CLIP_SPRITES_LEFT, the visible area starts at x = 8, so sprites can slide in smoothly
+ * from the left. The top edge has no such trick, as on the NES.
  */
 static inline int32_t fes_spr_draw(
     int32_t index,

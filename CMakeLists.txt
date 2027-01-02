@@ -192,6 +192,10 @@ if(FES_BUILD_EXAMPLES OR FES_WEB_BUILDS_DEMOS)
   add_subdirectory(examples/carts/super_fes_bros)
 endif()
 
+if(FES_BUILD_EXAMPLES)
+  add_subdirectory(examples/carts/hello)
+endif()
+
 if(FES_BUILD_LIBRETRO_CORE AND NOT EMSCRIPTEN)
   add_subdirectory(hosts/libretro)
 endif()
