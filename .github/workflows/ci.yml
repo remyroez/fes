@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@main
+
+      - name: Scan working tree for secrets
+        run: nix develop --command gitleaks dir --redact .
+
+      - name: Build and test debug
+        run: |
+          nix develop --command bash -eo pipefail -c '
+            cmake --preset debug
+            cmake --build --preset debug
+            # A missing wasm32 toolchain silently skips cartridge tests.
+            ctest --preset debug -N | grep -E "Test +#[0-9]+: fes_cart_nes_suite$"
+            ctest --preset debug --no-tests=error
+          '
+
+      - name: Build and test sanitize
+        if: ${{ !cancelled() }}
+        run: |
+          nix develop --command bash -eo pipefail -c '
+            cmake --preset sanitize
+            cmake --build --preset sanitize
+            ctest --preset sanitize --no-tests=error
+          '
