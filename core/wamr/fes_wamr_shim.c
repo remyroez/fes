@@ -309,13 +309,18 @@ uint32_t fes_wamr_globals_size(wasm_module_inst_t inst) {
     return ((WASMModuleInstance*)inst)->global_data_size;
 }
 
-size_t fes_wamr_aux_size(wasm_module_inst_t inst) {
+bool fes_wamr_aux_size(wasm_module_inst_t inst, uint64_t max, uint64_t* out) {
     const WASMModuleInstance* mi = (const WASMModuleInstance*)inst;
-    size_t size = mi->global_data_size;
-    for (uint32_t i = 0U; i < mi->table_count; ++i) {
-        size += 4U + 4U * (size_t)fes_table_get(fes_table(mi, i), FES_TABLE_CAPACITY);
+    uint64_t size = 0U;
+    bool fits = fes_size_add(&size, mi->global_data_size, max);
+    for (uint32_t i = 0U; fits && i < mi->table_count; ++i) {
+        const uint32_t capacity = fes_table_get(fes_table(mi, i), FES_TABLE_CAPACITY);
+        fits = fes_size_add_table(&size, capacity, max);
     }
-    return size + mi->module->data_seg_count + mi->module->table_seg_count;
+    fits = fits && fes_size_add(&size, mi->module->data_seg_count, max) &&
+           fes_size_add(&size, mi->module->table_seg_count, max);
+    *out = fits ? size : 0U;
+    return fits;
 }
 
 void fes_wamr_aux_save(wasm_module_inst_t inst, uint8_t* out) {

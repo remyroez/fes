@@ -457,20 +457,25 @@ static uint32_t fes_vm_state_pages(uint32_t pages) {
     return pages > FES_WASM_MAX_PAGES ? pages : FES_WASM_MAX_PAGES;
 }
 
-void fes_vm_write_state(const fes_vm_t* vm, fes_writer_t* w) {
-    const fes_wamr_memory_t memory = fes_vm_memory(vm);
-    const size_t size = (size_t)memory.size;
-    const uint32_t pages = (uint32_t)(size / FES_WASM_PAGE_BYTES);
-    const size_t aux_size = fes_wamr_aux_size(vm->instance);
-    fes_put_u32(w, pages);
-    fes_put_u32(w, fes_vm_state_pages(pages));
-    fes_put_u32(w, (uint32_t)aux_size);
-    if (w->out != NULL) {
-        fes_wamr_aux_save(vm->instance, w->out + w->pos);
+bool fes_vm_write_state(const fes_vm_t* vm, fes_writer_t* w) {
+    uint64_t aux_size;
+    if (!fes_wamr_aux_size(vm->instance, UINT32_MAX, &aux_size)) {
+        return false;
     }
-    w->pos += aux_size;
-    fes_put_bytes(w, memory.data, size);
-    fes_put_zeros(w, (size_t)fes_vm_state_pages(pages) * FES_WASM_PAGE_BYTES - size);
+    const fes_wamr_memory_t memory = fes_vm_memory(vm);
+    const uint32_t pages = (uint32_t)(memory.size / FES_WASM_PAGE_BYTES);
+    const uint32_t state_pages = fes_vm_state_pages(pages);
+    fes_put_u32(w, pages);
+    fes_put_u32(w, state_pages);
+    fes_put_u32(w, (uint32_t)aux_size);
+    uint8_t* aux = fes_put_span(w, aux_size);
+    if (aux != NULL) {
+        fes_wamr_aux_save(vm->instance, aux);
+    }
+    /* Linear memory exists, so its size fits. The padding is never larger than FES_WASM_MAX_PAGES. */
+    fes_put_bytes(w, memory.data, (size_t)memory.size);
+    fes_put_zeros(w, (size_t)((uint64_t)state_pages * FES_WASM_PAGE_BYTES - memory.size));
+    return true;
 }
 
 fes_status_t fes_vm_prepare_state(const fes_vm_t* vm, fes_reader_t* r, fes_vm_snapshot_t* out) {
@@ -482,7 +487,9 @@ fes_status_t fes_vm_prepare_state(const fes_vm_t* vm, fes_reader_t* r, fes_vm_sn
     const uint64_t size = (uint64_t)pages * FES_WASM_PAGE_BYTES;
     fes_require(r, pages >= vm->min_pages && size <= memory.max_size);
     fes_require(r, state_pages == fes_vm_state_pages(pages));
-    fes_require(r, aux_size == fes_wamr_aux_size(vm->instance));
+    uint64_t expected_aux_size;
+    fes_require(r, fes_wamr_aux_size(vm->instance, UINT32_MAX, &expected_aux_size));
+    fes_require(r, aux_size == expected_aux_size);
     if (!r->ok) {
         return FES_ERR_BAD_FORMAT;
     }

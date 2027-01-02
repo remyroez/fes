@@ -1137,6 +1137,180 @@ static void test_vm_values(void) {
     fes_destroy(console);
 }
 
+/* ---- Sizes that do not fit, with limits passed in: real memory cannot get there on 64 bits ---- */
+
+static void expect_add(uint64_t total, uint64_t size, uint64_t max, bool fits) {
+    uint64_t sum = total;
+    CHECK(fes_size_add(&sum, size, max) == fits);
+    CHECK(sum == (fits ? total + size : total));
+}
+
+static void test_size_add(void) {
+    const uint64_t max32 = UINT32_MAX;
+    expect_add(0U, 0U, 0U, true);
+    expect_add(0U, 1U, 0U, false);
+    expect_add(0U, max32, max32, true);
+    expect_add(max32, 0U, max32, true);
+    expect_add(max32, 1U, max32, false);
+    expect_add(1U, max32, max32, false); /* Wraps to 0 in 32 bits. */
+    expect_add(max32 - 10U, 10U, max32, true);
+    expect_add(max32 - 10U, 11U, max32, false);
+    expect_add(max32, max32, max32, false);
+    expect_add(max32, max32, UINT64_MAX, true); /* The sum itself is not cut to 32 bits. */
+    expect_add(max32 + 1U, 0U, max32, false); /* Too large before the addition. */
+    expect_add(0U, max32 + 1U, max32, false);
+    expect_add(UINT64_MAX - 1U, 1U, UINT64_MAX, true);
+    expect_add(UINT64_MAX, 0U, UINT64_MAX, true);
+    expect_add(UINT64_MAX, 1U, UINT64_MAX, false); /* Wraps to 0 in 64 bits. */
+    expect_add(1U, UINT64_MAX, UINT64_MAX, false);
+    expect_add(UINT64_MAX, UINT64_MAX, UINT64_MAX, false);
+    expect_add(2U, UINT64_MAX, max32, false); /* Wraps to 1, which would be below the limit. */
+}
+
+/* The globals and tables of a VM section have a u32 for their size, whatever SIZE_MAX is. */
+static void test_table_sizes(void) {
+    static const struct {
+        uint64_t before;
+        uint32_t capacity;
+        bool fits;
+    } cases[] = {
+        {0U, 0U, true},
+        {0U, 65536U, true},
+        {0U, 0x3FFFFFFEU, true},              /* 2^32 - 4 bytes, */
+        {3U, 0x3FFFFFFEU, true},              /* UINT32_MAX, */
+        {4U, 0x3FFFFFFEU, false},             /* 2^32: one byte too many. */
+        {0U, 0x3FFFFFFFU, false},             /* Wraps to 0 in 32 bits, */
+        {0U, 0x40000000U, false},             /* to 4, */
+        {0U, UINT32_MAX, false},              /* and to 0 again, with the factor. */
+        {UINT32_MAX - 4U, 0U, true},
+        {UINT32_MAX - 3U, 0U, false},
+        {(uint64_t)UINT32_MAX + 1U, 0U, false},
+        {UINT64_MAX, 0U, false},
+    };
+    for (size_t i = 0U; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        uint64_t size = cases[i].before;
+        const bool fits = fes_size_add_table(&size, cases[i].capacity, UINT32_MAX);
+        const uint64_t added = 4U + 4U * (uint64_t)cases[i].capacity;
+        if (fits != cases[i].fits || size != cases[i].before + (fits ? added : 0U)) {
+            fprintf(stderr, "table %zu\n", i);
+            CHECK(false);
+        }
+    }
+    uint64_t size = 0U;
+    CHECK(fes_size_add_table(&size, UINT32_MAX, UINT64_MAX));
+    CHECK(size == UINT64_C(0x400000000));
+    /* Tables that fit one by one, but not together. */
+    size = 0U;
+    CHECK(fes_size_add_table(&size, 0x20000000U, UINT32_MAX));
+    CHECK(!fes_size_add_table(&size, 0x20000000U, UINT32_MAX));
+    CHECK(size == UINT64_C(0x80000004));
+}
+
+static void test_state_totals(void) {
+    const uint64_t max32 = UINT32_MAX;
+    const uint64_t header = 96U;
+    const struct {
+        fes_state_sizes_t sizes;
+        uint64_t max;
+        uint64_t total; /* 0: does not fit. */
+    } cases[] = {
+        {{0U, 0U, 0U}, header, header},
+        {{0U, 0U, 0U}, header - 1U, 0U},
+        {{1U, 2U, 3U}, header + 6U, header + 6U},
+        {{1U, 2U, 3U}, header + 5U, 0U},
+        /* Exactly the limit, then one byte more in each section. */
+        {{1000U, 2000U, max32 - header - 3000U}, max32, max32},
+        {{1001U, 2000U, max32 - header - 3000U}, max32, 0U},
+        {{1000U, 2001U, max32 - header - 3000U}, max32, 0U},
+        {{1000U, 2000U, max32 - header - 2999U}, max32, 0U},
+        {{1000U, 2000U, max32 - header - 2999U}, UINT64_MAX, max32 + 1U},
+        /* Each section alone is too large. */
+        {{max32, 0U, 0U}, max32, 0U},
+        {{0U, max32, 0U}, max32, 0U},
+        {{0U, 0U, max32}, max32, 0U},
+        {{0U, 0U, max32 + 1U}, max32, 0U},
+        /* Developer mode: 65535 pages fit next to a small core section, but not to 64 MiB of CHR. */
+        {{20000U, 40000U, 12U + UINT64_C(65535) * 65536U}, max32, UINT64_C(4294961868)},
+        {{UINT64_C(65536) * 1024U, 40000U, 12U + UINT64_C(65535) * 65536U}, max32, 0U},
+        /* Sums that wrap around in 64 bits. */
+        {{UINT64_MAX - header, 0U, 0U}, UINT64_MAX, UINT64_MAX},
+        {{UINT64_MAX - header, 0U, 1U}, UINT64_MAX, 0U},
+        {{UINT64_MAX - header + 1U, 0U, 0U}, UINT64_MAX, 0U},
+        {{UINT64_MAX, 0U, 0U}, UINT64_MAX, 0U},
+        {{0U, UINT64_MAX, 0U}, UINT64_MAX, 0U},
+        {{0U, 0U, UINT64_MAX}, UINT64_MAX, 0U},
+        {{UINT64_MAX, UINT64_MAX, UINT64_MAX}, UINT64_MAX, 0U},
+        {{UINT64_C(1) << 63U, UINT64_C(1) << 63U, 0U}, max32, 0U},
+    };
+    for (size_t i = 0U; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        uint64_t total = 1U;
+        const bool fits = fes_state_total(&cases[i].sizes, cases[i].max, &total);
+        if (fits != (cases[i].total != 0U) || total != cases[i].total) {
+            fprintf(stderr, "total %zu\n", i);
+            CHECK(false);
+        }
+    }
+}
+
+/* Counting goes past 32 bits and stops at UINT64_MAX, which no state can include. */
+static void test_writer_position(void) {
+    fes_writer_t w = {NULL, 0U};
+    fes_put_zeros(&w, UINT32_MAX);
+    fes_put_u8(&w, 0U);
+    CHECK(w.pos == UINT64_C(0x100000000));
+    CHECK(fes_put_span(&w, UINT64_MAX - w.pos) == NULL);
+    CHECK(w.pos == UINT64_MAX);
+    w.pos = UINT64_MAX - 7U;
+    fes_put_u64(&w, 0U);
+    CHECK(w.pos == UINT64_MAX);
+    fes_put_u32(&w, 0U);
+    fes_put_bytes(&w, NULL, 0U);
+    CHECK(w.pos == UINT64_MAX);
+    const fes_state_sizes_t sizes = {w.pos, 0U, 0U};
+    uint64_t total;
+    CHECK(!fes_state_total(&sizes, UINT64_MAX, &total));
+}
+
+/* The same console on a host with a smaller SIZE_MAX. */
+static void test_unrepresentable_state(void) {
+    bytes_t module = builder_cart(0);
+    fes_console_t* console = load(&module, true);
+    console_step(console, 10U);
+    bytes_t state = save_state(console);
+    bytes_t out = {NULL, 0U, 0U};
+    bytes_add(&out, state.data, state.size);
+
+    const size_t too_small[] = {state.size - 1U, state.size / 2U, 96U, 95U, 0U};
+    for (size_t i = 0U; i < sizeof(too_small) / sizeof(too_small[0]); ++i) {
+        memset(out.data, 0xA5, out.size);
+        size_t written = 12345U;
+        CHECK_INT(fes_state_size_within(console, too_small[i]), 0);
+        CHECK_INT(
+            fes_state_save_within(console, out.data, out.size, &written, too_small[i]),
+            FES_ERR_LIMIT
+        );
+        CHECK(strstr(fes_get_last_error(console), "too large") != NULL);
+        CHECK_INT(written, 12345);
+        size_t touched = 0U;
+        for (size_t k = 0U; k < out.size; ++k) {
+            touched += out.data[k] != 0xA5U ? 1U : 0U;
+        }
+        CHECK_INT(touched, 0);
+        /* The limit counts first: a larger buffer would not help. */
+        CHECK_INT(
+            fes_state_save_within(console, out.data, 0U, NULL, too_small[i]), FES_ERR_LIMIT
+        );
+    }
+    /* Exactly at the limit, and with no effect of the failures. */
+    CHECK_INT(fes_state_size_within(console, state.size), state.size);
+    CHECK_INT(fes_state_save_within(console, out.data, out.size, NULL, state.size), FES_OK);
+    CHECK(same_bytes(&out, &state));
+    bytes_free(&out);
+    bytes_free(&state);
+    bytes_free(&module);
+    fes_destroy(console);
+}
+
 int main(int argc, char** argv) {
     if (argc > 1) {
         /* Only the determinism test, with a cartridge file. */
@@ -1162,5 +1336,10 @@ int main(int argc, char** argv) {
     RUN(test_refused_growth);
     RUN(test_vm_values);
     RUN(test_audio_values);
+    RUN(test_size_add);
+    RUN(test_table_sizes);
+    RUN(test_state_totals);
+    RUN(test_writer_position);
+    RUN(test_unrepresentable_state);
     return test_finish();
 }

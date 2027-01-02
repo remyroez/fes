@@ -23,6 +23,27 @@ namespace {
 constexpr std::string_view kPictureMagic = "FESPIC01";
 constexpr std::size_t kPictureBytes = std::size_t{FES_SCREEN_WIDTH} * FES_SCREEN_HEIGHT;
 
+/*
+ * Size of a slot whose state has `state_size` bytes. 0 if libfes cannot represent the state, which it
+ * reports as size 0, or if the slot itself would be too large.
+ */
+constexpr std::size_t slot_size(std::size_t state_size) {
+    constexpr std::size_t kTrailer = kPictureMagic.size() + kPictureBytes;
+    const bool fits = state_size <= std::numeric_limits<std::size_t>::max() - kTrailer;
+    return state_size != 0 && fits ? state_size + kTrailer : 0;
+}
+static_assert(slot_size(0) == 0);
+static_assert(slot_size(1) == 1 + kPictureMagic.size() + kPictureBytes);
+static_assert(
+    slot_size(std::numeric_limits<std::size_t>::max() - kPictureMagic.size() - kPictureBytes) ==
+    std::numeric_limits<std::size_t>::max()
+);
+static_assert(
+    slot_size(std::numeric_limits<std::size_t>::max() - kPictureMagic.size() - kPictureBytes + 1) ==
+    0
+);
+static_assert(slot_size(std::numeric_limits<std::size_t>::max()) == 0);
+
 constexpr std::uint64_t kCommitIntervalNs = 1'000'000'000;
 constexpr std::uint64_t kCommitRetryNs = 10'000'000'000;
 
@@ -228,7 +249,11 @@ SessionResult Session::save_state(int slot) {
         }
         Bytes state;
         const std::size_t size = fes_state_size(console_.get());
-        state.reserve(size + kPictureMagic.size() + kPictureBytes);
+        const std::size_t capacity = slot_size(size);
+        if (capacity == 0) {
+            return failure("the state is too large to be saved on this platform");
+        }
+        state.reserve(capacity);
         state.resize(size);
         std::size_t written = 0;
         const fes_status_t status =

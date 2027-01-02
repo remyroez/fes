@@ -22,12 +22,30 @@ uint32_t fes_crc32(uint32_t crc, const void* data, size_t size);
  */
 size_t fes_utf8_copy(char* out, size_t out_size, const uint8_t* in, size_t size);
 
-/* Little-endian serializer. With `out` NULL it only counts. */
+/*
+ * ---- Checked sizes (hash.c) ----
+ *
+ * Sizes of states are added up in 64 bits and compared with a limit that the caller passes, so that
+ * 32-bit hosts cannot wrap around and tests can use any limit on every host. On failure, `total` is
+ * unchanged. fes_wamr_shim.h repeats these two declarations.
+ */
+
+/* Adds `size` to `total` unless the sum would exceed `max`. */
+bool fes_size_add(uint64_t* total, uint64_t size, uint64_t max);
+/* Adds what a table takes in a state: its current size, then `capacity` elements, all u32. */
+bool fes_size_add_table(uint64_t* total, uint32_t capacity, uint64_t max);
+
+/*
+ * Little-endian serializer. With `out` NULL it only counts. Otherwise the caller has made sure that
+ * everything fits. `pos` stays at UINT64_MAX instead of wrapping around.
+ */
 typedef struct fes_writer {
     uint8_t* out;
-    size_t pos;
+    uint64_t pos;
 } fes_writer_t;
 
+/* Skips `size` bytes and returns where to write them, or NULL when only counting. */
+uint8_t* fes_put_span(fes_writer_t* w, uint64_t size);
 void fes_put_bytes(fes_writer_t* w, const void* data, size_t size);
 void fes_put_zeros(fes_writer_t* w, size_t size);
 void fes_put_u8(fes_writer_t* w, uint8_t value);
@@ -174,7 +192,11 @@ void fes_vm_trap(fes_vm_t* vm, const char* message);
 
 void fes_vm_get_info(const fes_vm_t* vm, fes_vm_info_t* out);
 
-void fes_vm_write_state(const fes_vm_t* vm, fes_writer_t* w);
+/*
+ * Returns false, having written nothing, if the globals and tables are too large for the u32 that
+ * holds their size.
+ */
+bool fes_vm_write_state(const fes_vm_t* vm, fes_writer_t* w);
 
 /* A validated snapshot. It points into the reader's data. */
 typedef struct fes_vm_snapshot {
@@ -526,6 +548,27 @@ fes_status_t fes_save_write(
     int32_t offset,
     const uint8_t* data,
     size_t size
+);
+
+/* ---- Save states (state.c) ---- */
+
+typedef struct fes_state_sizes {
+    uint64_t core;
+    uint64_t mojo;
+    uint64_t vm;
+} fes_state_sizes_t;
+
+/* Size of a state with these sections and its header. Returns false if it exceeds `max`. */
+bool fes_state_total(const fes_state_sizes_t* sizes, uint64_t max, uint64_t* out);
+
+/* fes_state_size() and fes_state_save() for a host whose SIZE_MAX is `max_total`. */
+size_t fes_state_size_within(const fes_console_t* console, size_t max_total);
+fes_status_t fes_state_save_within(
+    fes_console_t* console,
+    void* out,
+    size_t size,
+    size_t* out_written,
+    size_t max_total
 );
 
 /* ---- Console (core.c, debug.c) ---- */

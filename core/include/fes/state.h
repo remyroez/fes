@@ -21,10 +21,17 @@ extern "C" {
  * Exact size of the next fes_state_save(), or 0 without a cartridge. Outside developer mode it is
  * constant while a cartridge is loaded. In developer mode it grows once the cartridge exceeds the
  * normal limits for linear memory or CHR banks.
+ *
+ * Also 0 if the state is too large to be represented: its total size exceeds SIZE_MAX (within reach
+ * of developer mode on 32-bit hosts), or its globals and tables exceed UINT32_MAX bytes.
  */
 size_t fes_state_size(const fes_console_t* console);
 
-/* `out_written` may be NULL. Fails with FES_ERR_TRAP on a crashed console. */
+/*
+ * `out_written` may be NULL. Fails with FES_ERR_TRAP on a crashed console, and with FES_ERR_LIMIT
+ * where fes_state_size() returns 0 because the state is too large. In both cases, and if `size` is
+ * too small, nothing is written to `out`.
+ */
 fes_status_t fes_state_save(fes_console_t* console, void* out, size_t size, size_t* out_written);
 
 /*

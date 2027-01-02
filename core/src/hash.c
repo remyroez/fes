@@ -156,29 +156,49 @@ size_t fes_utf8_copy(char* out, size_t out_size, const uint8_t* in, size_t size)
     return written;
 }
 
+/* ---- Checked sizes ---- */
+
+bool fes_size_add(uint64_t* total, uint64_t size, uint64_t max) {
+    if (*total > max || size > max - *total) {
+        return false;
+    }
+    *total += size;
+    return true;
+}
+
+bool fes_size_add_table(uint64_t* total, uint32_t capacity, uint64_t max) {
+    return fes_size_add(total, 4U + 4U * (uint64_t)capacity, max);
+}
+
 /* ---- Byte streams ---- */
 
-void fes_put_bytes(fes_writer_t* w, const void* data, size_t size) {
-    if (w->out != NULL && size > 0U) {
-        memcpy(w->out + w->pos, data, size);
+uint8_t* fes_put_span(fes_writer_t* w, uint64_t size) {
+    uint8_t* span = w->out == NULL ? NULL : w->out + (size_t)w->pos;
+    if (!fes_size_add(&w->pos, size, UINT64_MAX)) {
+        w->pos = UINT64_MAX;
     }
-    w->pos += size;
+    return span;
+}
+
+void fes_put_bytes(fes_writer_t* w, const void* data, size_t size) {
+    uint8_t* span = fes_put_span(w, size);
+    if (span != NULL && size > 0U) {
+        memcpy(span, data, size);
+    }
 }
 
 void fes_put_zeros(fes_writer_t* w, size_t size) {
-    if (w->out != NULL && size > 0U) {
-        memset(w->out + w->pos, 0, size);
+    uint8_t* span = fes_put_span(w, size);
+    if (span != NULL && size > 0U) {
+        memset(span, 0, size);
     }
-    w->pos += size;
 }
 
 static void fes_put_uint(fes_writer_t* w, uint64_t value, size_t size) {
-    if (w->out != NULL) {
-        for (size_t i = 0U; i < size; ++i) {
-            w->out[w->pos + i] = (uint8_t)(value >> (8U * i));
-        }
+    uint8_t* span = fes_put_span(w, size);
+    for (size_t i = 0U; span != NULL && i < size; ++i) {
+        span[i] = (uint8_t)(value >> (8U * i));
     }
-    w->pos += size;
 }
 
 void fes_put_u8(fes_writer_t* w, uint8_t value) {

@@ -39,27 +39,52 @@ static void fes_write_core(const fes_console_t* console, fes_writer_t* w) {
     fes_audio_write_state(&console->audio, w);
 }
 
-typedef struct fes_state_sizes {
-    size_t core;
-    size_t mojo;
-    size_t vm;
-} fes_state_sizes_t;
+bool fes_state_total(const fes_state_sizes_t* sizes, uint64_t max, uint64_t* out) {
+    uint64_t total = 0U;
+    const bool fits = fes_size_add(&total, FES_STATE_HEADER_BYTES, max) &&
+                      fes_size_add(&total, sizes->core, max) &&
+                      fes_size_add(&total, sizes->mojo, max) &&
+                      fes_size_add(&total, sizes->vm, max);
+    *out = fits ? total : 0U;
+    return fits;
+}
 
-static fes_state_sizes_t fes_measure(const fes_console_t* console) {
+/* Returns false if the state cannot be represented or is larger than `max_total`. */
+static bool fes_measure(
+    const fes_console_t* console,
+    size_t max_total,
+    fes_state_sizes_t* sizes,
+    size_t* out_total
+) {
     fes_writer_t core = {NULL, 0U};
     fes_writer_t vm = {NULL, 0U};
     fes_write_core(console, &core);
-    fes_vm_write_state(console->vm, &vm);
-    const fes_state_sizes_t sizes = {core.pos, mojo8_state_size(console->mojo), vm.pos};
-    return sizes;
+    if (!fes_vm_write_state(console->vm, &vm)) {
+        return false;
+    }
+    sizes->core = core.pos;
+    sizes->mojo = mojo8_state_size(console->mojo);
+    sizes->vm = vm.pos;
+    uint64_t total;
+    if (!fes_state_total(sizes, max_total, &total)) {
+        return false;
+    }
+    *out_total = (size_t)total;
+    return true;
 }
 
-static size_t fes_total(fes_state_sizes_t sizes) {
-    return FES_STATE_HEADER_BYTES + sizes.core + sizes.mojo + sizes.vm;
+size_t fes_state_size_within(const fes_console_t* console, size_t max_total) {
+    fes_state_sizes_t sizes;
+    size_t total;
+    if (console == NULL || console->vm == NULL ||
+        !fes_measure(console, max_total, &sizes, &total)) {
+        return 0U;
+    }
+    return total;
 }
 
 size_t fes_state_size(const fes_console_t* console) {
-    return console == NULL || console->vm == NULL ? 0U : fes_total(fes_measure(console));
+    return fes_state_size_within(console, SIZE_MAX);
 }
 
 static uint32_t fes_state_crc(const uint8_t* state, size_t size) {
@@ -70,7 +95,13 @@ static uint32_t fes_state_crc(const uint8_t* state, size_t size) {
     return fes_crc32(crc, state + rest, size - rest);
 }
 
-fes_status_t fes_state_save(fes_console_t* console, void* out, size_t size, size_t* out_written) {
+fes_status_t fes_state_save_within(
+    fes_console_t* console,
+    void* out,
+    size_t size,
+    size_t* out_written,
+    size_t max_total
+) {
     if (console == NULL || out == NULL) {
         return FES_ERR_INVALID_ARG;
     }
@@ -84,8 +115,11 @@ fes_status_t fes_state_save(fes_console_t* console, void* out, size_t size, size
     if (console->faulted) {
         return FES_ERR_TRAP;
     }
-    const fes_state_sizes_t sizes = fes_measure(console);
-    const size_t total = fes_total(sizes);
+    fes_state_sizes_t sizes;
+    size_t total;
+    if (!fes_measure(console, max_total, &sizes, &total)) {
+        return fes_console_fail(console, FES_ERR_LIMIT, "state is too large for this platform");
+    }
     if (size < total) {
         return fes_console_fail(console, FES_ERR_BUFFER_TOO_SMALL, "state buffer is too small");
     }
@@ -105,14 +139,14 @@ fes_status_t fes_state_save(fes_console_t* console, void* out, size_t size, size
     fes_put_u64(&w, 0U);
 
     fes_write_core(console, &w);
+    uint8_t* mojo = fes_put_span(&w, sizes.mojo);
     status = fes_status_from_mojo8(
-        mojo8_state_save(console->mojo, bytes + w.pos, sizes.mojo, NULL)
+        mojo8_state_save(console->mojo, mojo, (size_t)sizes.mojo, NULL)
     );
     if (status != FES_OK) {
         return fes_console_fail(console, status, "MOJO-8 could not save its state");
     }
-    w.pos += sizes.mojo;
-    fes_vm_write_state(console->vm, &w);
+    (void)fes_vm_write_state(console->vm, &w); /* Cannot fail: fes_measure() did the same. */
 
     fes_writer_t crc = {bytes, FES_STATE_CRC_OFFSET};
     fes_put_u32(&crc, fes_state_crc(bytes, total));
@@ -120,6 +154,10 @@ fes_status_t fes_state_save(fes_console_t* console, void* out, size_t size, size
         *out_written = total;
     }
     return FES_OK;
+}
+
+fes_status_t fes_state_save(fes_console_t* console, void* out, size_t size, size_t* out_written) {
+    return fes_state_save_within(console, out, size, out_written, SIZE_MAX);
 }
 
 /* ---- Loading ---- */

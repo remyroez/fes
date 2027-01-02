@@ -59,7 +59,8 @@ void fes_wamr_memory_replace(wasm_module_inst_t inst, void* block, uint32_t size
  * of every table, and the dropped flags of data and element segments. The size and layout depend
  * only on the module, and all values are little-endian.
  */
-size_t fes_wamr_aux_size(wasm_module_inst_t inst);
+/* Returns false if the size exceeds `max`. */
+bool fes_wamr_aux_size(wasm_module_inst_t inst, uint64_t max, uint64_t* out);
 void fes_wamr_aux_save(wasm_module_inst_t inst, uint8_t* out);
 /*
  * Returns whether `inst` could have saved `in` (fes_wamr_aux_size() bytes): constants have their
@@ -70,5 +71,12 @@ bool fes_wamr_aux_check(wasm_module_inst_t inst, const uint8_t* in);
 void fes_wamr_aux_load(wasm_module_inst_t inst, const uint8_t* in);
 
 uint32_t fes_wamr_globals_size(wasm_module_inst_t inst);
+
+/*
+ * Checked additions from core/src/hash.c. They are documented in core/src/internal.h, which the shim
+ * cannot include. vm_wamr.c includes both headers, so the compiler compares the declarations.
+ */
+bool fes_size_add(uint64_t* total, uint64_t size, uint64_t max);
+bool fes_size_add_table(uint64_t* total, uint32_t capacity, uint64_t max);
 
 #endif /* FES_WAMR_SHIM_H */
