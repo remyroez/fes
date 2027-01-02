@@ -69,6 +69,7 @@ nix develop .#web --command python3 -m http.server -b 127.0.0.1 -d build/web/hos
 
 * `main` ブランチへのプッシュ（または手動実行）により、[`.github/workflows/deploy-pages.yml`](./.github/workflows/deploy-pages.yml) が GitHub Pages（`https://remyroez.github.io/fes/`）へ自動デプロイします。
 
+* Node.js で wasm32 コアを検証する `web-tests` プリセットの実行方法と IndexedDB の手動確認手順は [Web 版のテスト](./docs/web-testing.md) を参照してください。
 * `nes_suite` と Super FES Bros. を内蔵しています。画面下のボタンか `File > Built-in Demos` から起動できます。
 * 手元のカートリッジは、`File` メニューかドラッグ＆ドロップで読み込みます。セーブデータ・ステート・設定はブラウザの IndexedDB に保存されます。
 * デモをビルドし直さず、デスクトップ版のビルド結果を使うには `cmake --preset web -DFES_WEB_DEMO_DIR=build/debug` を指定します。

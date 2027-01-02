@@ -52,6 +52,17 @@
         "CMAKE_BUILD_TYPE": "Release",
         "FES_WARNINGS_AS_ERRORS": "ON"
       }
+    },
+    {
+      "name": "web-tests",
+      "displayName": "Node.js core tests, Release (Emscripten, Ninja)",
+      "inherits": "web",
+      "binaryDir": "${sourceDir}/build/web-tests",
+      "cacheVariables": {
+        "FES_BUILD_WEB_HOST": "OFF",
+        "FES_BUILD_TESTS": "ON",
+        "FES_BUILD_EXAMPLES": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -70,6 +81,10 @@
     {
       "name": "web",
       "configurePreset": "web"
+    },
+    {
+      "name": "web-tests",
+      "configurePreset": "web-tests"
     }
   ],
   "testPresets": [
@@ -83,6 +98,13 @@
     {
       "name": "sanitize",
       "configurePreset": "sanitize",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "web-tests",
+      "configurePreset": "web-tests",
       "output": {
         "outputOnFailure": true
       }
