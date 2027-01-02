@@ -50,6 +50,16 @@ struct Platform {
     bool can_quit = true; // Whether there is a File > Quit.
 };
 
+// What the menu bar says about developer mode.
+struct DevModeBadge {
+    const char* label;
+    const char* tooltip;
+};
+
+// `running`: the loaded cartridge runs in developer mode. `next`: the setting for the next one that
+// is loaded. Nothing to say if both are off.
+[[nodiscard]] std::optional<DevModeBadge> dev_mode_badge(bool running, bool next);
+
 /*
  * Per display refresh, on the main thread:
  *
@@ -167,6 +177,7 @@ private:
     [[nodiscard]] bool keyboard_is_taken() const;
 
     void draw_menu_bar();
+    void draw_dev_mode_badge();
     void draw_file_menu();
     void draw_emulation_menu();
     void draw_state_menu(const char* label, Command::Kind kind);

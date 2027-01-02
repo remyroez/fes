@@ -55,7 +55,7 @@ struct App {
     // Uses files unless there is a `replacement`.
     explicit App(Storage* replacement = nullptr) : replacement_(replacement) { start(); }
 
-    void start() {
+    void start(bool dev_mode = false) {
         REQUIRE(window != nullptr && renderer != nullptr);
         shell.emplace(
             window.get(), renderer.get(), replacement_ != nullptr ? *replacement_ : storage,
@@ -73,7 +73,7 @@ struct App {
                         return true;
                     },
             },
-            false
+            dev_mode
         );
         shell->open_audio();
     }
@@ -686,6 +686,43 @@ void test_crash_and_prompt() {
     CHECK(app.frames() > 5U);
 }
 
+void test_dev_mode_badge() {
+    const auto label = [](bool running, bool next) {
+        const auto badge = dev_mode_badge(running, next);
+        return badge ? std::string(badge->label) : std::string();
+    };
+    CHECK(label(false, false).empty());
+    CHECK(label(true, true) == "DEV MODE");
+    CHECK(label(false, true) == "DEV (next load)");
+    CHECK(label(true, false) == "DEV (active; normal on reload)");
+
+    // It is drawn in the menu bar only when there is something to say.
+    App app;
+    const std::string path = write_cart(app.directory.path() / "counter.fes", counter_cart(false));
+    app.shell->open_cartridge(path);
+    app.run(3);
+    const auto menu_bar = [&app] {
+        const Surface surface = app.screenshot();
+        std::vector<std::uint32_t> pixels;
+        for (int y = 0; y < static_cast<int>(ImGui::GetFrameHeight()); ++y) {
+            for (int x = 0; x < surface->w; ++x) {
+                pixels.push_back(pixel(*surface, x, y));
+            }
+        }
+        return pixels;
+    };
+    const auto normal = menu_bar();
+    // The Developer Mode menu item cannot be reached from here, so the shell starts with it.
+    app.shell.reset();
+    app.start(true);
+    app.run(3);
+    CHECK(menu_bar() != normal); // For the next cartridge.
+    app.shell->open_cartridge(path);
+    app.run(3);
+    CHECK(fes_is_dev_mode(app.console()));
+    CHECK(menu_bar() != normal);
+}
+
 void play(const char* cartridge, const char* screenshots) {
     App app;
     const auto shoot = [&](const char* name) {
@@ -746,6 +783,7 @@ int main(int argc, char* argv[]) {
         play(argv[1], argc > 2 ? argv[2] : nullptr);
     } else {
         RUN(test_play);
+        RUN(test_dev_mode_badge);
         RUN(test_hotkeys);
         RUN(test_quit_stores_everything);
         RUN(test_store_everything_and_go_on);

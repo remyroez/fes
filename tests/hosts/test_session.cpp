@@ -137,7 +137,7 @@ void test_out_of_memory() {
     CHECK(f.storage.saves[kCounterKey] == u32(3));
 }
 
-// Cartridges have no size limit, but other files must not fill the memory.
+// Cartridges are limited outside developer mode, and other files must never fill the memory.
 void test_large_files() {
     Fixture f;
     const std::filesystem::path path = f.directory.path() / "large.fes";
@@ -151,11 +151,37 @@ void test_large_files() {
     }
     CHECK(f.session.load(path_to_utf8(path), UnsavedData::store).message == "not a FES cartridge");
 
-    // Past 1 GiB. The contents are broken, but it is libfes that says so.
-    REQUIRE(write_file_atomic(path, Bytes{0x00, 0x61, 0x73, 0x6D, 1, 0, 0, 0}).ok());
-    std::filesystem::resize_file(path, (std::uintmax_t{1} << 30U) + 1U);
-    const std::string message = f.session.load(path_to_utf8(path), UnsavedData::store).message;
-    CHECK(message.starts_with("not a FES cartridge: ") || message == "out of memory");
+    // A cartridge's start, and broken contents: whoever reads all of it leaves that to libfes.
+    const auto resize = [&](std::uintmax_t size) {
+        REQUIRE(write_file_atomic(path, Bytes{0x00, 0x61, 0x73, 0x6D, 1, 0, 0, 0}).ok());
+        std::filesystem::resize_file(path, size);
+    };
+    const auto load = [&] { return f.session.load(path_to_utf8(path), UnsavedData::store); };
+    const auto was_read = [](const std::string& message) {
+        return message.starts_with("not a FES cartridge: ") || message == "out of memory";
+    };
+
+    f.load(f.cart("counter.wasm", counter_cart(false)));
+    f.step(3);
+    resize(kMaxCartridgeFileBytes);
+    CHECK(was_read(load().message));
+
+    // One byte more is refused before it is read, and the running cartridge stays.
+    resize(kMaxCartridgeFileBytes + 1U);
+    const int stores = f.storage.save_stores;
+    f.step(1);
+    const SessionResult refused = load();
+    CHECK(refused.status == Status::failed);
+    CHECK(refused.message.find("256 MiB") != std::string::npos);
+    CHECK(f.session.title() == "Counter Test");
+    CHECK_INT(peek(f.session.console(), COUNTER_ADDRESS), 4);
+    CHECK_INT(f.storage.save_stores, stores); // Refused before anything is done about the old one.
+
+    // The setting for the next cartridge counts, not how the running one runs.
+    f.session.set_dev_mode(true);
+    CHECK(was_read(load().message));
+    f.session.set_dev_mode(false);
+    CHECK(load().message.find("256 MiB") != std::string::npos);
 }
 
 void test_storage_failures() {

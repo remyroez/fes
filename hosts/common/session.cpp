@@ -9,6 +9,7 @@
 #include <limits>
 #include <new>
 #include <stdexcept>
+#include <system_error>
 #include <utility>
 
 namespace fes::host {
@@ -167,7 +168,7 @@ SessionResult Session::load(const std::string& path, UnsavedData unsaved) {
 }
 
 SessionResult Session::load_file(std::string path, UnsavedData unsaved) {
-    // Cartridges may have any size, so look before reading, say, a dropped video into memory.
+    // Cartridges may be large, so look before reading, say, a dropped video into memory.
     const std::filesystem::path file = path_from_utf8(path);
     Bytes image;
     IoResult read = read_file_start(file, 8U, image);
@@ -177,12 +178,26 @@ SessionResult Session::load_file(std::string path, UnsavedData unsaved) {
     if (!has_cartridge_magic(image)) {
         return failure("not a FES cartridge");
     }
+    // The setting for the next cartridge decides, which is this one.
+    std::uintmax_t max_bytes = std::numeric_limits<std::ptrdiff_t>::max();
+    if (!dev_mode_) {
+        max_bytes = kMaxCartridgeFileBytes;
+        // Before the save data is stored: a file that is refused anyway must not raise questions
+        // about that. read_file() checks the size again.
+        std::error_code error;
+        const std::uintmax_t size = std::filesystem::file_size(file, error);
+        if (!error && size > max_bytes) {
+            return failure(
+                "the file is larger than 256 MiB; only developer mode loads such cartridges"
+            );
+        }
+    }
     // Store the old data before anything big happens, and before reading the new, which may be the
     // same.
     if (SessionResult ready = prepare_to_drop_cartridge(unsaved); !ready.ok()) {
         return ready;
     }
-    read = read_file(file, std::numeric_limits<std::ptrdiff_t>::max(), image);
+    read = read_file(file, max_bytes, image);
     if (!read.ok()) {
         return failure(read.message);
     }

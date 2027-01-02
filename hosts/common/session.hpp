@@ -17,6 +17,10 @@
 
 namespace fes::host {
 
+// Largest cartridge file that is read outside developer mode, which has no such limit. The browser
+// version accepts no larger one either.
+inline constexpr std::uintmax_t kMaxCartridgeFileBytes = std::uintmax_t{256} << 20U;
+
 struct SaveResizeRequest {
     std::string cartridge; // A name for the user, on one line.
     std::size_t requested_bytes = 0;
@@ -68,7 +72,8 @@ public:
     // Title or file name of the cartridge, on one line. Empty without one.
     [[nodiscard]] const std::string& title() const { return title_; }
 
-    // Loads a .wasm, .fes, or .fes.png file (UTF-8 path) together with its save data.
+    // Loads a .wasm, .fes, or .fes.png file (UTF-8 path) together with its save data. Refuses one
+    // larger than kMaxCartridgeFileBytes unless dev_mode_setting() is on.
     [[nodiscard]] SessionResult load(const std::string& path, UnsavedData unsaved);
     // Reads the last file again, even if it crashed while booting.
     [[nodiscard]] SessionResult reload(UnsavedData unsaved);

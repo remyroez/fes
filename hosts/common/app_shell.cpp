@@ -80,6 +80,30 @@ void wrapped_text(const std::string& text) {
 
 } // namespace
 
+std::optional<DevModeBadge> dev_mode_badge(bool running, bool next) {
+    if (running && next) {
+        return DevModeBadge{
+            "DEV MODE",
+            "The cartridge runs in developer mode, and so will the next one that is loaded."
+        };
+    }
+    if (running) {
+        return DevModeBadge{
+            "DEV (active; normal on reload)",
+            "The cartridge still runs in developer mode.\n"
+            "The next one that is loaded, or this one after File > Reload, will not."
+        };
+    }
+    if (next) {
+        return DevModeBadge{
+            "DEV (next load)",
+            "Developer mode is on for the next cartridge that is loaded.\n"
+            "Open only cartridges you trust."
+        };
+    }
+    return std::nullopt;
+}
+
 /* ---- Life cycle ---- */
 
 AppShell::ImGuiContextOwner::ImGuiContextOwner(
@@ -617,12 +641,22 @@ void AppShell::draw_menu_bar() {
     if (platform_.extension != nullptr) {
         platform_.extension->draw_menus();
     }
+    draw_dev_mode_badge();
     if (!crash_.empty()) {
         ImGui::TextColored(ImVec4(1.0F, 0.4F, 0.4F, 1.0F), "Crashed");
     } else if (paused_) {
         ImGui::TextDisabled("Paused");
     }
     ImGui::EndMainMenuBar();
+}
+
+void AppShell::draw_dev_mode_badge() {
+    // Without a cartridge, fes_is_dev_mode() reports the setting for the next one.
+    const bool running = session_.has_cartridge() && fes_is_dev_mode(session_.console());
+    if (const auto badge = dev_mode_badge(running, session_.dev_mode_setting())) {
+        ImGui::TextColored(ImVec4(1.0F, 0.75F, 0.2F, 1.0F), "%s", badge->label);
+        ImGui::SetItemTooltip("%s", badge->tooltip);
+    }
 }
 
 void AppShell::draw_file_menu() {
