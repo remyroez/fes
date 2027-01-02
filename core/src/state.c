@@ -53,13 +53,14 @@ bool fes_state_total(const fes_state_sizes_t* sizes, uint64_t max, uint64_t* out
 static bool fes_measure(
     const fes_console_t* console,
     size_t max_total,
+    uint32_t max_aux,
     fes_state_sizes_t* sizes,
     size_t* out_total
 ) {
     fes_writer_t core = {NULL, 0U};
     fes_writer_t vm = {NULL, 0U};
     fes_write_core(console, &core);
-    if (!fes_vm_write_state(console->vm, &vm)) {
+    if (!fes_vm_write_state(console->vm, &vm, max_aux)) {
         return false;
     }
     sizes->core = core.pos;
@@ -73,18 +74,18 @@ static bool fes_measure(
     return true;
 }
 
-size_t fes_state_size_within(const fes_console_t* console, size_t max_total) {
+size_t fes_state_size_within(const fes_console_t* console, size_t max_total, uint32_t max_aux) {
     fes_state_sizes_t sizes;
     size_t total;
     if (console == NULL || console->vm == NULL ||
-        !fes_measure(console, max_total, &sizes, &total)) {
+        !fes_measure(console, max_total, max_aux, &sizes, &total)) {
         return 0U;
     }
     return total;
 }
 
 size_t fes_state_size(const fes_console_t* console) {
-    return fes_state_size_within(console, SIZE_MAX);
+    return fes_state_size_within(console, SIZE_MAX, UINT32_MAX);
 }
 
 static uint32_t fes_state_crc(const uint8_t* state, size_t size) {
@@ -100,7 +101,8 @@ fes_status_t fes_state_save_within(
     void* out,
     size_t size,
     size_t* out_written,
-    size_t max_total
+    size_t max_total,
+    uint32_t max_aux
 ) {
     if (console == NULL || out == NULL) {
         return FES_ERR_INVALID_ARG;
@@ -117,7 +119,7 @@ fes_status_t fes_state_save_within(
     }
     fes_state_sizes_t sizes;
     size_t total;
-    if (!fes_measure(console, max_total, &sizes, &total)) {
+    if (!fes_measure(console, max_total, max_aux, &sizes, &total)) {
         return fes_console_fail(console, FES_ERR_LIMIT, "state is too large for this platform");
     }
     if (size < total) {
@@ -146,7 +148,7 @@ fes_status_t fes_state_save_within(
     if (status != FES_OK) {
         return fes_console_fail(console, status, "MOJO-8 could not save its state");
     }
-    (void)fes_vm_write_state(console->vm, &w); /* Cannot fail: fes_measure() did the same. */
+    (void)fes_vm_write_state(console->vm, &w, max_aux); /* Already measured. */
 
     fes_writer_t crc = {bytes, FES_STATE_CRC_OFFSET};
     fes_put_u32(&crc, fes_state_crc(bytes, total));
@@ -157,7 +159,7 @@ fes_status_t fes_state_save_within(
 }
 
 fes_status_t fes_state_save(fes_console_t* console, void* out, size_t size, size_t* out_written) {
-    return fes_state_save_within(console, out, size, out_written, SIZE_MAX);
+    return fes_state_save_within(console, out, size, out_written, SIZE_MAX, UINT32_MAX);
 }
 
 /* ---- Loading ---- */

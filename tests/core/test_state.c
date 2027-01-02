@@ -1271,7 +1271,7 @@ static void test_writer_position(void) {
     CHECK(!fes_state_total(&sizes, UINT64_MAX, &total));
 }
 
-/* The same console on a host with a smaller SIZE_MAX. */
+/* Exercise the total and VM auxiliary size limits independently. */
 static void test_unrepresentable_state(void) {
     bytes_t module = builder_cart(0);
     fes_console_t* console = load(&module, true);
@@ -1280,13 +1280,30 @@ static void test_unrepresentable_state(void) {
     bytes_t out = {NULL, 0U, 0U};
     bytes_add(&out, state.data, state.size);
 
-    const size_t too_small[] = {state.size - 1U, state.size / 2U, 96U, 95U, 0U};
+    const size_t vm = 96U + section_size(&state, 0U) + section_size(&state, 1U);
+    fes_reader_t reader = {state.data, state.size, vm + 8U, true};
+    const uint32_t aux = fes_get_u32(&reader);
+    REQUIRE(reader.ok && aux > 0U);
+
+    const struct {
+        size_t total;
+        uint32_t aux;
+    } too_small[] = {
+        {state.size - 1U, UINT32_MAX},
+        {state.size / 2U, UINT32_MAX},
+        {96U, UINT32_MAX},
+        {95U, UINT32_MAX},
+        {0U, UINT32_MAX},
+        {SIZE_MAX, aux - 1U},
+    };
     for (size_t i = 0U; i < sizeof(too_small) / sizeof(too_small[0]); ++i) {
+        const size_t max_total = too_small[i].total;
+        const uint32_t max_aux = too_small[i].aux;
         memset(out.data, 0xA5, out.size);
         size_t written = 12345U;
-        CHECK_INT(fes_state_size_within(console, too_small[i]), 0);
+        CHECK_INT(fes_state_size_within(console, max_total, max_aux), 0);
         CHECK_INT(
-            fes_state_save_within(console, out.data, out.size, &written, too_small[i]),
+            fes_state_save_within(console, out.data, out.size, &written, max_total, max_aux),
             FES_ERR_LIMIT
         );
         CHECK(strstr(fes_get_last_error(console), "too large") != NULL);
@@ -1298,12 +1315,18 @@ static void test_unrepresentable_state(void) {
         CHECK_INT(touched, 0);
         /* The limit counts first: a larger buffer would not help. */
         CHECK_INT(
-            fes_state_save_within(console, out.data, 0U, NULL, too_small[i]), FES_ERR_LIMIT
+            fes_state_save_within(console, out.data, 0U, NULL, max_total, max_aux), FES_ERR_LIMIT
         );
     }
     /* Exactly at the limit, and with no effect of the failures. */
-    CHECK_INT(fes_state_size_within(console, state.size), state.size);
-    CHECK_INT(fes_state_save_within(console, out.data, out.size, NULL, state.size), FES_OK);
+    CHECK_INT(fes_state_size_within(console, state.size, UINT32_MAX), state.size);
+    CHECK_INT(
+        fes_state_save_within(console, out.data, out.size, NULL, state.size, UINT32_MAX), FES_OK
+    );
+    CHECK(same_bytes(&out, &state));
+    memset(out.data, 0xA5, out.size);
+    CHECK_INT(fes_state_size_within(console, SIZE_MAX, aux), state.size);
+    CHECK_INT(fes_state_save_within(console, out.data, out.size, NULL, SIZE_MAX, aux), FES_OK);
     CHECK(same_bytes(&out, &state));
     bytes_free(&out);
     bytes_free(&state);

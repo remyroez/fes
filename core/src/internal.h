@@ -193,10 +193,9 @@ void fes_vm_trap(fes_vm_t* vm, const char* message);
 void fes_vm_get_info(const fes_vm_t* vm, fes_vm_info_t* out);
 
 /*
- * Returns false, having written nothing, if the globals and tables are too large for the u32 that
- * holds their size.
+ * Returns false, having written nothing, if the globals and tables are larger than max_aux.
  */
-bool fes_vm_write_state(const fes_vm_t* vm, fes_writer_t* w);
+bool fes_vm_write_state(const fes_vm_t* vm, fes_writer_t* w, uint32_t max_aux);
 
 /* A validated snapshot. It points into the reader's data. */
 typedef struct fes_vm_snapshot {
@@ -561,14 +560,15 @@ typedef struct fes_state_sizes {
 /* Size of a state with these sections and its header. Returns false if it exceeds `max`. */
 bool fes_state_total(const fes_state_sizes_t* sizes, uint64_t max, uint64_t* out);
 
-/* fes_state_size() and fes_state_save() for a host whose SIZE_MAX is `max_total`. */
-size_t fes_state_size_within(const fes_console_t* console, size_t max_total);
+/* fes_state_size() and fes_state_save() with explicit total and VM auxiliary size limits. */
+size_t fes_state_size_within(const fes_console_t* console, size_t max_total, uint32_t max_aux);
 fes_status_t fes_state_save_within(
     fes_console_t* console,
     void* out,
     size_t size,
     size_t* out_written,
-    size_t max_total
+    size_t max_total,
+    uint32_t max_aux
 );
 
 /* ---- Console (core.c, debug.c) ---- */

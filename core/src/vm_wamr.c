@@ -457,9 +457,9 @@ static uint32_t fes_vm_state_pages(uint32_t pages) {
     return pages > FES_WASM_MAX_PAGES ? pages : FES_WASM_MAX_PAGES;
 }
 
-bool fes_vm_write_state(const fes_vm_t* vm, fes_writer_t* w) {
+bool fes_vm_write_state(const fes_vm_t* vm, fes_writer_t* w, uint32_t max_aux) {
     uint64_t aux_size;
-    if (!fes_wamr_aux_size(vm->instance, UINT32_MAX, &aux_size)) {
+    if (!fes_wamr_aux_size(vm->instance, max_aux, &aux_size)) {
         return false;
     }
     const fes_wamr_memory_t memory = fes_vm_memory(vm);
